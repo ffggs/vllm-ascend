@@ -95,6 +95,11 @@ class AscendTextGatedResidual(GatedResidual):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        if self.use_combine and self.pad_size:
+            # The aligned tail has no corresponding checkpoint shard.
+            packed = self.input_mix_weight_down_block_inject
+            packed.weight.data[-self.pad_size :].zero_()
+            packed.shard_ids = (0, 1)
         self._textgr_enabled = bool(getattr(self.config, "hc_per_branch_norm", True))
         # Derived FP32 norm affine kept as a plain attribute so level-2 sleep
         # skips redundant buffer backups while refill_derived preserves its
