@@ -4,6 +4,7 @@
 import ctypes
 import hashlib
 import json
+import os
 from pathlib import Path
 from typing import cast
 
@@ -228,8 +229,6 @@ class AscendPLEHostEmbedding(Qwen4ExpPLEPinnedHostEmbedding):
             method.weight_dtype if isinstance(method, AscendPLEQuantizedEmbeddingMethod) else torch.bfloat16
         )
         if self._quantized:
-            if get_etp_group().world_size != get_tp_group().world_size:
-                raise ValueError("Quantized PLE host lookup requires ETP=TP")
             if kwargs.get("params_dtype") != torch.bfloat16:
                 raise ValueError("Quantized PLE host lookup requires BF16 activations")
         self._shared_group = None
@@ -238,12 +237,24 @@ class AscendPLEHostEmbedding(Qwen4ExpPLEPinnedHostEmbedding):
         self._shared_checkpoint = None
         self._preparation_bound = False
         self._closing = False
+        self._ascend_prefetch_stream: torch.npu.Stream | None = None
+        self._ascend_prefetch_ids: torch.Tensor | None = None
+        self._ascend_prefetch_gathered_ids: torch.Tensor | None = None
+        self._ascend_prefetch_buf: torch.Tensor | None = None
+        self._ascend_prefetch_active = False
+        self._ascend_prefetch_meta = (0, 0, 0)
+        self._ascend_max_tokens = int(kwargs.get("max_total_tokens", 0) or 0)
+        self._ascend_num_heads = int(kwargs.get("num_ngram_heads", 0) or 0)
+        self._ascend_async_prefetch_enabled = os.environ.get("VLLM_ASCEND_PLE_ASYNC_PREFETCH", "1") != "0"
         vllm_config = get_current_vllm_config()
         self._shared = shared_ple_config(vllm_config)
         if self._shared is not None and self._quantized:
             raise ValueError("Shared PLE requires BF16 weights")
         self._tracked_host_owner = register_host_offload_owner(self)
         config = vllm_config.engram_config
+        if self._quantized and get_etp_group().world_size != get_tp_group().world_size:
+            if config is not None and config.dp_shared_memory:
+                raise ValueError("Quantized PLE host lookup with ETP>TP cannot combine with dp_shared_memory")
         if self._shared is None and config is not None and config.dp_shared_memory:
             group = get_engram_dp_group()
             if group is not None and group.world_size > 1:
@@ -368,6 +379,13 @@ class AscendPLEHostEmbedding(Qwen4ExpPLEPinnedHostEmbedding):
     def close_host_offload(self) -> None:
         """Release after graph teardown; failed unregister remains retryable."""
         self._closing = True
+        self._ascend_prefetch_active = False
+        if self._ascend_prefetch_stream is not None:
+            self._ascend_prefetch_stream.synchronize()
+            self._ascend_prefetch_stream = None
+        self._ascend_prefetch_ids = None
+        self._ascend_prefetch_gathered_ids = None
+        self._ascend_prefetch_buf = None
         client = getattr(self, "_shared_client", None)
         if client is not None:
             client.close()
@@ -435,6 +453,127 @@ class AscendPLEHostEmbedding(Qwen4ExpPLEPinnedHostEmbedding):
         dist.all_gather_object(errors, error, group=group.cpu_group)
         if any(error is not None for error in errors):
             raise RuntimeError(f"PLE shared weight loading failed: {errors}")
+
+    def can_async_prefetch(self) -> bool:
+        if not self._ascend_async_prefetch_enabled or self._closing:
+            return False
+        shared = getattr(self, "_shared", None)
+        if shared is not None and shared.backend != "a3":
+            return False
+        if shared is None and (self._host_table is None or self.weight is None):
+            return False
+        if self._quantized and getattr(self, "weight_scale", None) is None:
+            return False
+        return True
+
+    def start_ascend_prefetch(
+        self,
+        input_ids: torch.Tensor,
+        query_start_loc: torch.Tensor,
+        ngram_context: torch.Tensor,
+        ple_embedding_owner,
+    ) -> None:
+        """Launch asynchronous CPU UVA PLE lookup on a side stream before Layer 0."""
+        self._ascend_prefetch_active = False
+        if not self.can_async_prefetch():
+            return
+        flat_ids = input_ids.reshape(-1)
+        num_tokens = int(flat_ids.shape[0])
+        if num_tokens == 0:
+            return
+        num_heads = int(ple_embedding_owner.ngram_heads)
+        slot_size, slot_offset = self._get_dp_gather_slot(num_tokens)
+        gathered_rows = slot_size * self.etp_data_parallel_size
+        is_capturing = torch.npu.is_current_stream_capturing()
+
+        if self._ascend_prefetch_stream is None:
+            if is_capturing:
+                return
+            self._ascend_prefetch_stream = torch.npu.Stream(device=flat_ids.device)
+
+        need_ids_rows = max(num_tokens, self._ascend_max_tokens)
+        if (
+            self._ascend_prefetch_ids is None
+            or self._ascend_prefetch_ids.shape[0] < num_tokens
+            or self._ascend_prefetch_ids.shape[1] != num_heads
+            or self._ascend_prefetch_ids.device != flat_ids.device
+        ):
+            if is_capturing:
+                return
+            self._ascend_prefetch_ids = torch.empty((need_ids_rows, num_heads), dtype=torch.int64, device=flat_ids.device)
+
+        need_buf_rows = max(gathered_rows, self._ascend_max_tokens * self.etp_data_parallel_size)
+        if (
+            self._ascend_prefetch_buf is None
+            or self._ascend_prefetch_buf.shape[0] < gathered_rows
+            or self._ascend_prefetch_buf.shape[1] != num_heads
+            or self._ascend_prefetch_buf.device != flat_ids.device
+        ):
+            if is_capturing:
+                return
+            self._ascend_prefetch_buf = torch.empty(
+                (need_buf_rows, num_heads, self.embedding_dim), dtype=torch.bfloat16, device=flat_ids.device
+            )
+
+        if self.etp_data_parallel_size > 1 and (
+            self._ascend_prefetch_gathered_ids is None
+            or self._ascend_prefetch_gathered_ids.shape[0] < gathered_rows
+            or self._ascend_prefetch_gathered_ids.shape[1] != num_heads
+            or self._ascend_prefetch_gathered_ids.device != flat_ids.device
+        ):
+            if is_capturing:
+                return
+            self._ascend_prefetch_gathered_ids = torch.empty(
+                (need_buf_rows, num_heads), dtype=torch.int64, device=flat_ids.device
+            )
+
+        from vllm.models.qwen4_exp.common.ops.ple import ple_ngram_ids
+
+        ids_buf = self._ascend_prefetch_ids[:num_tokens]
+        ple_ngram_ids(
+            input_ids=flat_ids,
+            query_start_loc=query_start_loc,
+            ngram_context=ngram_context,
+            layer_multipliers=ple_embedding_owner.layer_multipliers,
+            ngram_heads_vocab_sizes=ple_embedding_owner.ngram_heads_vocab_sizes,
+            ngram_heads_offsets=ple_embedding_owner.ngram_heads_offsets,
+            eos_token_id=ple_embedding_owner.eos_token_id,
+            heads_per_ngram=ple_embedding_owner.heads_per_ngram,
+            output=ids_buf,
+        )
+        if self.etp_data_parallel_size > 1:
+            gathered_tmp = self._gather_dp_ids(ids_buf, slot_size)
+            gathered_ids = self._ascend_prefetch_gathered_ids[:gathered_rows]
+            gathered_ids.copy_(gathered_tmp)
+        else:
+            gathered_ids = ids_buf
+
+        active_out = self._ascend_prefetch_buf[:gathered_rows]
+        main_stream = torch.npu.current_stream()
+        prefetch_stream = self._ascend_prefetch_stream
+        prefetch_stream.wait_stream(main_stream)
+        with torch.npu.stream(prefetch_stream):
+            self._lookup(gathered_ids, output=active_out)
+        self._ascend_prefetch_meta = (num_tokens, gathered_rows, slot_offset)
+        self._ascend_prefetch_active = True
+
+    def sync_lookup(self, ngram_ids: torch.Tensor) -> torch.Tensor:
+        if self._ascend_prefetch_active:
+            self._ascend_prefetch_active = False
+            local_tokens, gathered_rows, slot_offset = self._ascend_prefetch_meta
+            if (
+                local_tokens == int(ngram_ids.shape[0])
+                and self._ascend_prefetch_stream is not None
+                and self._ascend_prefetch_buf is not None
+            ):
+                torch.npu.current_stream().wait_stream(self._ascend_prefetch_stream)
+                embeddings = self._ascend_prefetch_buf[:gathered_rows]
+                if self.reduce_results:
+                    embeddings = self._reduce_etp_embeddings(embeddings)
+                else:
+                    assert self.etp_data_parallel_size == 1
+                return self._select_embeddings(embeddings, local_tokens, slot_offset)
+        return super().sync_lookup(ngram_ids)
 
     def start_prefetch(self, ngram_ids: torch.Tensor) -> None:
         raise NotImplementedError("PLE asynchronous prefetch is not enabled")

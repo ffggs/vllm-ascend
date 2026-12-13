@@ -48,8 +48,8 @@ def _store_ple_conv_output(
     )
 
 
-# Dilated short convolution
-@triton.jit(do_not_specialize=["num_reqs", "bs_iters", "has_token_map"])
+# Dilated short convolution (persistent multi-token loop per AIV core)
+@triton.jit(do_not_specialize=["T_total", "num_reqs", "bs_iters", "has_token_map", "num_t_tiles"])
 def _ple_conv_kernel(
     x_ptr,
     state_ptr,
@@ -61,6 +61,8 @@ def _ple_conv_kernel(
     has_init_ptr,
     token_idx_ptr,
     has_token_map,
+    T_total,
+    num_t_tiles,
     num_reqs,
     bs_iters,
     state_idx_stride,
@@ -69,75 +71,118 @@ def _ple_conv_kernel(
     state_cs,
     C: tl.constexpr,
     BLOCK_C: tl.constexpr,
+    T_TILE: tl.constexpr,
     STATE_LEN: tl.constexpr,
     DILATION: tl.constexpr,
     KERNEL_SIZE: tl.constexpr,
     NULL_STATE_ID: tl.constexpr,
     FUSE_RESIDUAL: tl.constexpr,
 ):
-    t = tl.program_id(0)
-    pid_c = tl.program_id(1)
-    c_offs = pid_c * BLOCK_C + tl.arange(0, BLOCK_C)
-    c_mask = c_offs < C
-
-    # Mixed batches map logical rows back to the original token order.
-    output_t = tl.load(token_idx_ptr + t, mask=has_token_map, other=t).to(tl.int64)
-
-    # Locate the request containing this token.
-    lo = tl.full([], 1, tl.int32)
-    hi = tl.full([], num_reqs + 1, tl.int32)
-    for _ in range(bs_iters):
-        mid = (lo + hi) // 2
-        qmid = tl.load(qsl_ptr + mid, mask=mid <= num_reqs, other=0)
-        pred = qmid <= t
-        lo = tl.where(pred, mid + 1, lo)
-        hi = tl.where(pred, hi, mid)
-    r = tl.minimum(lo - 1, num_reqs - 1)
-    q_start = tl.load(qsl_ptr + r)
-    j = (t - q_start).to(tl.int32)
+    pid = tl.program_id(0)
+    num_progs = tl.num_programs(0)
+    num_c_tiles: tl.constexpr = (C + BLOCK_C - 1) // BLOCK_C
+    total_tiles = num_c_tiles * num_t_tiles
     total_real = tl.load(qsl_ptr + num_reqs)
-    in_range = t < total_real
 
-    sid = tl.load(state_idx_ptr + r * state_idx_stride).to(tl.int64)
-    state_ok = sid != NULL_STATE_ID
-    sid_safe = tl.where(state_ok, sid, 0)
-    has_init = tl.load(has_init_ptr + r, mask=state_ok, other=0) != 0
-    read_state = state_ok & has_init
-    out_ok = in_range & state_ok
+    for tile_id in range(pid, total_tiles, num_progs):
+        pid_c = tile_id // num_t_tiles
+        t_tile = tile_id - pid_c * num_t_tiles
+        t_begin = t_tile * T_TILE
+        t_end = tl.minimum(t_begin + T_TILE, T_total)
 
-    # state[sid, w, c] may be a strided view into a shared pool.
-    base_state = state_ptr + sid_safe * state_bs
-    acc = tl.zeros([BLOCK_C], tl.float32)
-    for k in tl.static_range(0, KERNEL_SIZE):
-        h = j + DILATION * k
-        from_state = h <= STATE_LEN - 1
-        state_tap = tl.full([BLOCK_C], 0, state_ptr.dtype.element_ty)
-        if from_state:
-            state_tap = tl.load(
-                base_state + h * state_ws + c_offs * state_cs,
-                mask=c_mask & read_state,
-                other=0.0,
-            )
-        input_t = q_start + h - STATE_LEN
-        input_t = tl.load(
-            token_idx_ptr + input_t,
-            mask=has_token_map & out_ok & (~from_state),
-            other=input_t,
-        ).to(tl.int64)
-        input_tap = tl.load(
-            x_ptr + input_t * C + c_offs,
-            mask=c_mask & out_ok & (~from_state),
-            other=0.0,
-        )
-        tap = tl.where(from_state, state_tap, input_tap).to(tl.float32)
-        weight = tl.load(
-            w_ptr + k * C + c_offs,
-            mask=c_mask,
-            other=0.0,
-        ).to(tl.float32)
-        acc += weight * tap
+        c_offs = pid_c * BLOCK_C + tl.arange(0, BLOCK_C)
+        c_mask = c_offs < C
 
-    _store_ple_conv_output(acc, residual_ptr, outer_residual_ptr, output_t, c_offs, c_mask, out_ok, C, FUSE_RESIDUAL)
+        # Load request metadata for the start of this token tile; only re-search
+        # if a subsequent token crosses q_end (multi-request packed prefill).
+        cur_r = tl.full([], -1, tl.int32)
+        q_start = tl.full([], 0, tl.int32)
+        q_end = tl.full([], 0, tl.int32)
+        sid_safe = tl.full([], 0, tl.int64)
+        state_ok = tl.full([], False, tl.int1)
+        read_state = tl.full([], False, tl.int1)
+
+        # Hoist tap weights for common KERNEL_SIZE == 4 outside the token loop.
+        if KERNEL_SIZE == 4:
+            w0 = tl.load(w_ptr + 0 * C + c_offs, mask=c_mask, other=0.0).to(tl.float32)
+            w1 = tl.load(w_ptr + 1 * C + c_offs, mask=c_mask, other=0.0).to(tl.float32)
+            w2 = tl.load(w_ptr + 2 * C + c_offs, mask=c_mask, other=0.0).to(tl.float32)
+            w3 = tl.load(w_ptr + 3 * C + c_offs, mask=c_mask, other=0.0).to(tl.float32)
+
+        for t in range(t_begin, t_end):
+            if (cur_r < 0) | (t >= q_end):
+                lo = tl.full([], 1, tl.int32)
+                hi = tl.full([], num_reqs + 1, tl.int32)
+                for _ in range(bs_iters):
+                    mid = (lo + hi) // 2
+                    qmid = tl.load(qsl_ptr + mid, mask=mid <= num_reqs, other=0)
+                    pred = qmid <= t
+                    lo = tl.where(pred, mid + 1, lo)
+                    hi = tl.where(pred, hi, mid)
+                cur_r = tl.minimum(lo - 1, num_reqs - 1)
+                q_start = tl.load(qsl_ptr + cur_r)
+                q_end = tl.load(qsl_ptr + cur_r + 1)
+                sid = tl.load(state_idx_ptr + cur_r * state_idx_stride).to(tl.int64)
+                state_ok = sid != NULL_STATE_ID
+                sid_safe = tl.where(state_ok, sid, 0)
+                has_init = tl.load(has_init_ptr + cur_r, mask=state_ok, other=0) != 0
+                read_state = state_ok & has_init
+
+            j = (t - q_start).to(tl.int32)
+            in_range = t < total_real
+            out_ok = in_range & state_ok
+
+            if (not has_token_map) & out_ok & (j >= STATE_LEN) & (KERNEL_SIZE == 4):
+                # Hot interior fast path: no state boundary, no token remap.
+                # Accumulate sequentially so only one tap buffer is live in UB.
+                t_i64 = t.to(tl.int64)
+                acc = w0 * tl.load(x_ptr + (t_i64 - STATE_LEN) * C + c_offs, mask=c_mask, other=0.0).to(tl.float32)
+                acc += w1 * tl.load(
+                    x_ptr + (t_i64 - STATE_LEN + DILATION) * C + c_offs, mask=c_mask, other=0.0
+                ).to(tl.float32)
+                acc += w2 * tl.load(
+                    x_ptr + (t_i64 - STATE_LEN + 2 * DILATION) * C + c_offs, mask=c_mask, other=0.0
+                ).to(tl.float32)
+                acc += w3 * tl.load(x_ptr + t_i64 * C + c_offs, mask=c_mask, other=0.0).to(tl.float32)
+                _store_ple_conv_output(
+                    acc, residual_ptr, outer_residual_ptr, t_i64, c_offs, c_mask, out_ok, C, FUSE_RESIDUAL
+                )
+            else:
+                output_t = tl.load(token_idx_ptr + t, mask=has_token_map, other=t).to(tl.int64)
+                base_state = state_ptr + sid_safe * state_bs
+                acc = tl.zeros([BLOCK_C], tl.float32)
+                for k in tl.static_range(0, KERNEL_SIZE):
+                    h = j + DILATION * k
+                    from_state = h <= STATE_LEN - 1
+                    if from_state:
+                        tap = tl.load(
+                            base_state + h * state_ws + c_offs * state_cs,
+                            mask=c_mask & read_state,
+                            other=0.0,
+                        ).to(tl.float32)
+                    else:
+                        input_t_raw = q_start + h - STATE_LEN
+                        input_t = tl.load(
+                            token_idx_ptr + input_t_raw,
+                            mask=has_token_map & out_ok,
+                            other=input_t_raw,
+                        ).to(tl.int64)
+                        tap = tl.load(
+                            x_ptr + input_t * C + c_offs,
+                            mask=c_mask & out_ok,
+                            other=0.0,
+                        ).to(tl.float32)
+                    if KERNEL_SIZE == 4:
+                        weight = w0 if k == 0 else (w1 if k == 1 else (w2 if k == 2 else w3))
+                    else:
+                        weight = tl.load(
+                            w_ptr + k * C + c_offs,
+                            mask=c_mask,
+                            other=0.0,
+                        ).to(tl.float32)
+                    acc += weight * tap
+
+                _store_ple_conv_output(acc, residual_ptr, outer_residual_ptr, output_t, c_offs, c_mask, out_ok, C, FUSE_RESIDUAL)
 
 
 @triton.jit(do_not_specialize=["has_token_map"])
@@ -582,32 +627,41 @@ def ple_conv_prefill(
     # Constexpr flags eliminate accesses to optional None arguments. Without a
     # token map, state_indices is an unused but device-resident placeholder.
     weights_by_tap = conv_weights.transpose(0, 1).contiguous()
-    _ple_conv_kernel[(T, triton.cdiv(C, BLOCK_C))](
-        inputs,
-        conv_state,
-        weights_by_tap,
-        residual,
-        outer_residual,
-        state_indices,
-        query_start_loc,
-        has_initial_states,
-        token_indices if token_indices is not None else state_indices,
-        token_indices is not None,
-        num_reqs,
-        binary_search_iters,
-        state_idx_stride,
-        state_bs,
-        state_ws,
-        state_cs,
-        C=C,
-        BLOCK_C=BLOCK_C,
-        STATE_LEN=state_len,
-        DILATION=dilation,
-        KERNEL_SIZE=K,
-        FUSE_RESIDUAL=outer_residual is not None,
-        NULL_STATE_ID=NULL_BLOCK_ID,
-        num_warps=PLE_NUM_WARPS,
-    )
+    if T > 0:
+        prefill_block_c = BLOCK_C
+        t_tile = 256 if T >= 1024 else 32
+        num_t_tiles = triton.cdiv(T, t_tile)
+        num_c_tiles = triton.cdiv(C, prefill_block_c)
+        num_progs = min(48, num_t_tiles * num_c_tiles)
+        _ple_conv_kernel[(num_progs,)](
+            inputs,
+            conv_state,
+            weights_by_tap,
+            residual,
+            outer_residual,
+            state_indices,
+            query_start_loc,
+            has_initial_states,
+            token_indices if token_indices is not None else state_indices,
+            token_indices is not None,
+            T,
+            num_t_tiles,
+            num_reqs,
+            binary_search_iters,
+            state_idx_stride,
+            state_bs,
+            state_ws,
+            state_cs,
+            C=C,
+            BLOCK_C=prefill_block_c,
+            T_TILE=t_tile,
+            STATE_LEN=state_len,
+            DILATION=dilation,
+            KERNEL_SIZE=K,
+            FUSE_RESIDUAL=outer_residual is not None,
+            NULL_STATE_ID=NULL_BLOCK_ID,
+            num_warps=PLE_NUM_WARPS,
+        )
     _ple_conv_writeback_kernel[(num_reqs, triton.cdiv(C, BLOCK_C))](
         inputs,
         conv_state,

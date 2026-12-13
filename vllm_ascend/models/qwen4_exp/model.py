@@ -21,10 +21,12 @@ import torch
 from typing_extensions import Self
 from vllm.config import VllmConfig
 from vllm.distributed import get_pp_group
+from vllm.forward_context import get_forward_context
 from vllm.model_executor.models.qwen3_vl import Qwen3VLDummyInputsBuilder
 from vllm.models.qwen4_exp.amd import hyperconnection as upstream_hc
 from vllm.multimodal import MULTIMODAL_REGISTRY
 from vllm.sequence import IntermediateTensors
+from vllm.utils.torch_utils import direct_register_custom_op
 
 from vllm_ascend.models.common.ops.sequence_parallel import (
     sp_all_gather,
@@ -98,6 +100,90 @@ def _build_ascend_ple(config, vllm_config: VllmConfig, **kwargs) -> Qwen4ExpPLEL
 upstream_model.Qwen4ExpPLELayer = _build_ascend_ple
 
 
+def _ascend_qwen4_ple_prefetch_start(
+    input_ids: torch.Tensor,
+    query_start_loc: torch.Tensor,
+    ngram_context: torch.Tensor,
+    token: torch.Tensor,
+    layer_name: str,
+) -> None:
+    del token
+    ple_layer = get_forward_context().no_compile_layers.get(layer_name)
+    if ple_layer is None:
+        return
+    ple_emb_owner = getattr(ple_layer, "ple_embedding", None)
+    ngram_emb = getattr(ple_emb_owner, "ngram_embedding", None)
+    start_fn = getattr(ngram_emb, "start_ascend_prefetch", None)
+    if start_fn is not None:
+        start_fn(input_ids, query_start_loc, ngram_context, ple_emb_owner)
+
+
+def _ascend_qwen4_ple_prefetch_start_fake(
+    input_ids: torch.Tensor,
+    query_start_loc: torch.Tensor,
+    ngram_context: torch.Tensor,
+    token: torch.Tensor,
+    layer_name: str,
+) -> None:
+    del input_ids, query_start_loc, ngram_context, token, layer_name
+
+
+direct_register_custom_op(
+    op_name="ascend_qwen4_ple_prefetch_start",
+    op_func=_ascend_qwen4_ple_prefetch_start,
+    fake_impl=_ascend_qwen4_ple_prefetch_start_fake,
+    mutates_args=["token"],
+    dispatch_key="PrivateUse1",
+)
+
+
+class AscendQwen4ExpDecoderLayer(upstream_model.Qwen4ExpDecoderLayer):
+    """Qwen4Exp decoder layer with async CPU PLE prefetch."""
+
+    def __init__(self, vllm_config: VllmConfig, layer_type: str, prefix: str = "") -> None:
+        super().__init__(vllm_config=vllm_config, layer_type=layer_type, prefix=prefix)
+        self._ascend_ple_prefetch_layers: tuple[str, ...] = ()
+        self.register_buffer("_ascend_ple_prefetch_token", torch.zeros((1,), dtype=torch.int8), persistent=False)
+
+    def forward(
+        self,
+        hidden_states: torch.Tensor,
+        prev_block_output: torch.Tensor | None,
+        prev_injection: torch.Tensor | None,
+        positions: torch.Tensor,
+        *,
+        input_ids: torch.Tensor | None,
+        query_start_loc: torch.Tensor | None,
+        ngram_context: torch.Tensor | None,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        if (
+            self._ascend_ple_prefetch_layers
+            and input_ids is not None
+            and query_start_loc is not None
+            and ngram_context is not None
+        ):
+            for ple_layer_name in self._ascend_ple_prefetch_layers:
+                torch.ops.vllm.ascend_qwen4_ple_prefetch_start(
+                    input_ids,
+                    query_start_loc,
+                    ngram_context,
+                    self._ascend_ple_prefetch_token,
+                    ple_layer_name,
+                )
+        return super().forward(
+            hidden_states=hidden_states,
+            prev_block_output=prev_block_output,
+            prev_injection=prev_injection,
+            positions=positions,
+            input_ids=input_ids,
+            query_start_loc=query_start_loc,
+            ngram_context=ngram_context,
+        )
+
+
+upstream_model.Qwen4ExpDecoderLayer = AscendQwen4ExpDecoderLayer
+
+
 class AscendQwen4ExpModel(upstream_model.Qwen4ExpModel):
     """Qwen4Exp backbone with Ascend-safe graph shape annotations."""
 
@@ -124,6 +210,19 @@ class AscendQwen4ExpModel(upstream_model.Qwen4ExpModel):
             for layer in self.layers[self.start_layer : self.end_layer]:
                 if hasattr(layer, "linear_attn"):
                     shard_gdn_heads_over_pcp(layer.linear_attn, parallel)
+        # Wire asynchronous CPU PLE prefetch at start_layer for downstream PLE layers
+        # (e.g. ple_layer_ids=[2]) so host UVA lookup overlaps Layers 0 & 1.
+        if self.start_layer < self.end_layer:
+            prefetch_layers: list[str] = []
+            for layer in self.layers[self.start_layer + 1 : self.end_layer]:
+                ple = getattr(layer, "ple", None)
+                emb = getattr(getattr(ple, "ple_embedding", None), "ngram_embedding", None)
+                if isinstance(emb, ple_embedding.AscendPLEHostEmbedding) and emb.can_async_prefetch():
+                    prefetch_layers.append(ple.prefix)
+            if prefetch_layers:
+                first_layer = self.layers[self.start_layer]
+                if hasattr(first_layer, "_ascend_ple_prefetch_layers"):
+                    first_layer._ascend_ple_prefetch_layers = tuple(prefetch_layers)
         # With max_num_seqs=1 the PLE query-start buffer has a static length of
         # two. Marking that length dynamic makes TorchDynamo reject the static
         # specialization used by PLE during FULL_DECODE_ONLY graph capture.
