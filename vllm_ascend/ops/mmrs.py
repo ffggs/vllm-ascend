@@ -13,12 +13,43 @@ from vllm.config import get_current_vllm_config
 from vllm.forward_context import get_forward_context, is_forward_context_available
 from vllm.logger import logger
 from vllm.model_executor.layers.linear import UnquantizedLinearMethod
+from vllm.utils.torch_utils import direct_register_custom_op
+import weakref
 
 from vllm_ascend.device.device_op import DeviceOperator
 from vllm_ascend.device.hardware_profile import HardwareCapability, get_current_hardware_profile
 from vllm_ascend.models.common.ops.sequence_parallel import sp_reduce_scatter
 from vllm_ascend.ops.linear_op import CustomRowParallelOp
 from vllm_ascend.utils import ACL_FORMAT_FRACTAL_ND
+
+
+_MMRS_OP_REGISTRY: dict[str, weakref.ReferenceType] = {}
+
+
+def _ascend_sp_mmrs_run(input_: torch.Tensor, op_key: str) -> torch.Tensor:
+    ref = _MMRS_OP_REGISTRY.get(op_key)
+    op = ref() if ref is not None else None
+    if op is None:
+        raise RuntimeError(f"MMRS op {op_key} was garbage collected")
+    return op.run(input_)
+
+
+def _ascend_sp_mmrs_run_fake(input_: torch.Tensor, op_key: str) -> torch.Tensor:
+    ref = _MMRS_OP_REGISTRY.get(op_key)
+    op = ref() if ref is not None else None
+    assert op is not None
+    tp_size = op.tp_size
+    out_rows = (input_.shape[0] + tp_size - 1) // tp_size
+    return input_.new_empty((out_rows, op.layer.output_size))
+
+
+direct_register_custom_op(
+    op_name="ascend_sp_mmrs_run",
+    op_func=_ascend_sp_mmrs_run,
+    fake_impl=_ascend_sp_mmrs_run_fake,
+    mutates_args=[],
+    dispatch_key="PrivateUse1",
+)
 
 
 class SequenceParallelMMReduceScatterOp(CustomRowParallelOp):
@@ -46,17 +77,20 @@ class SequenceParallelMMReduceScatterOp(CustomRowParallelOp):
     MIN_K = 256
     MAX_K = 65535
 
-    def __init__(self, layer, attention_layer_name: str, *, min_tokens: int, max_tokens: int):
+    def __init__(self, layer, attention_layer_name: str, *, min_tokens: int, max_tokens: int, min_k: int | None = None):
         super().__init__(layer)
         self.update_attrs()
         self.attention_layer_name = attention_layer_name
         self.min_tokens = min_tokens
         self.max_tokens = max_tokens
+        self.min_k = self.MIN_K if min_k is None else min_k
         # A custom op already owning the layer's communication (e.g.
         # fine-grained OTP) keeps ownership; this op only delegates to it.
         self._previous_op = layer.custom_op
         self._static_reason = self._find_static_reason()
+        self._op_key = f"{self.prefix}_{id(self)}"
         if self._static_reason is None:
+            _MMRS_OP_REGISTRY[self._op_key] = weakref.ref(self)
             logger.info_once("Layer MMRS enabled for %s", self.prefix)
         else:
             logger.info_once("Layer MMRS disabled for %s: %s", self.prefix, self._static_reason)
@@ -125,6 +159,8 @@ class SequenceParallelMMReduceScatterOp(CustomRowParallelOp):
     def apply_impl(self, input_: torch.Tensor):
         if self._previous_op is not None:
             return self._previous_op.apply_impl(input_)
+        if self._static_reason is None and input_.device.type == "npu":
+            return torch.ops.vllm.ascend_sp_mmrs_run(input_, self._op_key), self.bias if self.skip_bias_add else None
         return self.run(input_), self.bias if self.skip_bias_add else None
 
     def apply_into(self, input_: torch.Tensor, output: torch.Tensor) -> torch.Tensor:
@@ -173,7 +209,7 @@ class SequenceParallelMMReduceScatterOp(CustomRowParallelOp):
             return False
         if x.ndim != 2 or x.dtype != torch.bfloat16 or x.shape[0] == 0:
             return False
-        if not self.MIN_K <= x.shape[1] < self.MAX_K:
+        if not self.min_k <= x.shape[1] < self.MAX_K:
             return False
         # The model gates the token count to the range where fusion pays
         # off; TP ranks see the same count after the SP all-gather.
