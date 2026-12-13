@@ -19,6 +19,8 @@ from vllm_ascend.device.hardware_profile import HardwareCapability, get_current_
 # Scale in the upstream HC injection formula: 2 * sigmoid(logit / hc_count).
 _HC_INJECTION_SIGMOID_SCALE = tl.constexpr(2.0)
 _HC_COMBINE_FINAL_BLOCK_SIZE = 1024
+_HC_COMBINE_FINAL_MAX_FULL_ROW_BLOCK = 4096
+_HC_COMBINE_FINAL_MAX_BLOCKS = 48
 _HC_COMBINE_NORM_ROW_WISE_MIN_ROWS = 512
 
 
@@ -459,12 +461,13 @@ def _validate_combine_final_inputs(
     return rows, group_dim
 
 
-@triton.jit
+@triton.jit(do_not_specialize=["rows"])
 def _hc_combine_final_kernel(
     residual_ptr,
     block_output_ptr,
     injection_ptr,
     output_ptr,
+    rows,
     stride_residual_row,
     stride_block_row,
     stride_injection_row,
@@ -474,30 +477,40 @@ def _hc_combine_final_kernel(
     HAS_INJECTION: tl.constexpr,
     BLOCK_SIZE: tl.constexpr,
 ) -> None:
-    row = tl.program_id(0).to(tl.int64)
-    stream = tl.program_id(1)
-    tile = tl.program_id(2)
-    inner_offsets = tile * BLOCK_SIZE + tl.arange(0, BLOCK_SIZE)
-    mask = inner_offsets < GROUP_DIM
-    offsets = stream * GROUP_DIM + inner_offsets
-    residual = tl.load(
-        residual_ptr + row * stride_residual_row + offsets,
-        mask=mask,
-        other=0.0,
-    ).to(tl.float32)
-    block_output = tl.load(
-        block_output_ptr + row * stride_block_row + inner_offsets,
-        mask=mask,
-        other=0.0,
-    ).to(tl.float32)
-    if HAS_INJECTION:
-        injection = tl.load(injection_ptr + row * stride_injection_row + stream).to(tl.float32)
-        block_output *= injection
-    tl.store(
-        output_ptr + row * stride_output_row + offsets,
-        residual + block_output,
-        mask=mask,
-    )
+    pid = tl.program_id(0).to(tl.int64)
+    stride = tl.num_programs(0).to(tl.int64)
+    num_tiles = tl.cdiv(GROUP_DIM, BLOCK_SIZE)
+    total_tasks = rows.to(tl.int64) * num_tiles
+    task = pid
+    while task < total_tasks:
+        row = task // num_tiles
+        tile = task % num_tiles
+        inner_offsets = tile * BLOCK_SIZE + tl.arange(0, BLOCK_SIZE)
+        mask = inner_offsets < GROUP_DIM
+        # Load block_output once and reuse across all HC streams.
+        block_output = tl.load(
+            block_output_ptr + row * stride_block_row + inner_offsets,
+            mask=mask,
+            other=0.0,
+        ).to(tl.float32)
+        for stream in tl.static_range(0, HC_COUNT):
+            offsets = stream * GROUP_DIM + inner_offsets
+            residual = tl.load(
+                residual_ptr + row * stride_residual_row + offsets,
+                mask=mask,
+                other=0.0,
+            ).to(tl.float32)
+            if HAS_INJECTION:
+                injection = tl.load(injection_ptr + row * stride_injection_row + stream).to(tl.float32)
+                combined = residual + block_output * injection
+            else:
+                combined = residual + block_output
+            tl.store(
+                output_ptr + row * stride_output_row + offsets,
+                combined,
+                mask=mask,
+            )
+        task += stride
 
 
 def _hc_combine_final(
@@ -512,11 +525,19 @@ def _hc_combine_final(
     rows, group_dim = _validate_combine_final_inputs(residual, block_output, injection, hc_count)
     output = residual.new_empty(residual.shape)
     if rows:
-        _hc_combine_final_kernel[(rows, hc_count, triton.cdiv(group_dim, _HC_COMBINE_FINAL_BLOCK_SIZE))](
+        block_size = (
+            triton.next_power_of_2(group_dim)
+            if group_dim <= _HC_COMBINE_FINAL_MAX_FULL_ROW_BLOCK
+            else _HC_COMBINE_FINAL_BLOCK_SIZE
+        )
+        num_tiles = triton.cdiv(group_dim, block_size)
+        grid = (min(rows * num_tiles, _HC_COMBINE_FINAL_MAX_BLOCKS),)
+        _hc_combine_final_kernel[grid](
             residual,
             block_output,
             residual if injection is None else injection,
             output,
+            rows,
             residual.stride(0),
             block_output.stride(0),
             0 if injection is None else injection.stride(0),
@@ -524,7 +545,7 @@ def _hc_combine_final(
             GROUP_DIM=group_dim,
             HC_COUNT=hc_count,
             HAS_INJECTION=injection is not None,
-            BLOCK_SIZE=_HC_COMBINE_FINAL_BLOCK_SIZE,
+            BLOCK_SIZE=block_size,
         )
     return output
 

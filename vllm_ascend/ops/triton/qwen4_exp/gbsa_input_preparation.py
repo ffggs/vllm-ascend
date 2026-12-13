@@ -6,6 +6,88 @@ from vllm.triton_utils import tl, triton
 
 from vllm_ascend.ops.triton.qwen4_exp.qsa_layout import GBSA_COMPRESS_RATIO, GBSA_RESIDUAL_TOKENS
 
+_GBSA_PREP_2D_ROWS_PER_BLOCK = 8
+_GBSA_PREP_2D_MIN_ROWS = 32
+_GBSA_PREP_PERSISTENT_MAX_BLOCKS = 48
+
+
+@triton.jit(do_not_specialize=("requests_count", "rows"))
+def _prepare_qsa_gbsa_rows_2d_kernel(
+    indices,
+    positions,
+    lengths,
+    requests,
+    packed_indices,
+    counts,
+    indices_row_stride,
+    indices_column_stride,
+    position_stride,
+    length_stride,
+    request_stride,
+    requests_count,
+    rows,
+    COMPRESS_RATIO: tl.constexpr,
+    GROUPS: tl.constexpr,
+    GROUP_BLOCK: tl.constexpr,
+    KV_HEADS: tl.constexpr,
+    ROWS_PER_BLOCK: tl.constexpr,
+):
+    """2D-tiled persistent GBSA input preparation for request-layout batches."""
+    pid = tl.program_id(0).to(tl.int64)
+    stride = tl.num_programs(0).to(tl.int64)
+    cols = tl.arange(0, GROUP_BLOCK)
+    col_mask = cols < GROUPS
+    RESIDUAL_TOKENS: tl.constexpr = COMPRESS_RATIO - 1
+    tail_offs = tl.arange(0, COMPRESS_RATIO)
+    tail_mask = tail_offs < RESIDUAL_TOKENS
+    num_blocks = tl.cdiv(rows, ROWS_PER_BLOCK)
+
+    rb = pid
+    while rb < num_blocks:
+        r_offs = rb * ROWS_PER_BLOCK + tl.arange(0, ROWS_PER_BLOCK)
+        r_mask = r_offs < rows
+        req = tl.load(requests + r_offs * request_stride, mask=r_mask, other=0).to(tl.int64)
+        req = tl.where(req < 0, req + requests_count, req)
+        pos = tl.load(positions + r_offs * position_stride, mask=r_mask, other=0).to(tl.int32)
+        length = tl.load(lengths + req * length_stride, mask=r_mask, other=0).to(tl.int32)
+        cur_vis = tl.minimum(tl.maximum(pos + 1, 0), length)
+        tail_toks = tl.load(
+            indices + r_offs[:, None] * indices_row_stride + (GROUPS + tail_offs[None, :]) * indices_column_stride,
+            mask=r_mask[:, None] & tail_mask[None, :],
+            other=-1,
+        ).to(tl.int32)
+        v_tail = tail_mask[None, :] & (tail_toks >= 0) & (tail_toks < length[:, None])
+        tail_end = tl.max(tl.where(v_tail, tail_toks + 1, 0), axis=1)
+        vis = tl.where(tl.sum(v_tail.to(tl.int32), axis=1) > 0, tail_end, cur_vis // COMPRESS_RATIO * COMPRESS_RATIO)
+
+        group = tl.load(
+            indices + r_offs[:, None] * indices_row_stride + cols[None, :] * indices_column_stride,
+            mask=r_mask[:, None] & col_mask[None, :],
+            other=-1,
+        ).to(tl.int32)
+        valid = col_mask[None, :] & (group >= 0) & (group < (vis // COMPRESS_RATIO)[:, None])
+        count = tl.sum(valid.to(tl.int32), axis=1)
+        has_gap = tl.sum((r_mask[:, None] & (cols[None, :] < count[:, None]) & (~valid)).to(tl.int32))
+        if has_gap == 0:
+            for head in tl.static_range(KV_HEADS):
+                tl.store(
+                    packed_indices + (head * rows + r_offs[:, None]) * GROUPS + cols[None, :],
+                    group,
+                    mask=r_mask[:, None] & col_mask[None, :],
+                )
+        else:
+            prefix = tl.cumsum(valid.to(tl.int32), axis=1)
+            dest = tl.where(valid, prefix - 1, count[:, None] + cols[None, :] - prefix)
+            for head in tl.static_range(KV_HEADS):
+                tl.store(
+                    packed_indices + (head * rows + r_offs[:, None]) * GROUPS + dest,
+                    group,
+                    mask=r_mask[:, None] & col_mask[None, :],
+                )
+        for head in tl.static_range(KV_HEADS):
+            tl.store(counts + head * rows + r_offs, count, mask=r_mask)
+        rb += stride
+
 
 @triton.jit
 def _prepare_qsa_gbsa_rows_kernel(
@@ -138,6 +220,35 @@ def prepare_qsa_gbsa_inputs(
             cu_query.zero_()
         return sparse_idx, sparse_count, visible, cu_query, row_table
     group_block = triton.next_power_of_2(groups)
+    if (
+        query_start_loc is not None
+        and not saved_row_lengths
+        and rows >= _GBSA_PREP_2D_MIN_ROWS
+        and group_block <= 512
+        and GBSA_COMPRESS_RATIO == triton.next_power_of_2(GBSA_COMPRESS_RATIO)
+    ):
+        grid = (min(triton.cdiv(rows, _GBSA_PREP_2D_ROWS_PER_BLOCK), _GBSA_PREP_PERSISTENT_MAX_BLOCKS),)
+        _prepare_qsa_gbsa_rows_2d_kernel[grid](
+            compact_indices,
+            logical_positions,
+            seq_lens,
+            token_to_req,
+            sparse_idx,
+            sparse_count,
+            compact_indices.stride(0),
+            compact_indices.stride(1),
+            logical_positions.stride(0),
+            seq_lens.stride(0),
+            token_to_req.stride(0),
+            block_table.shape[0],
+            rows,
+            COMPRESS_RATIO=GBSA_COMPRESS_RATIO,
+            GROUPS=groups,
+            GROUP_BLOCK=group_block,
+            KV_HEADS=num_kv_heads,
+            ROWS_PER_BLOCK=_GBSA_PREP_2D_ROWS_PER_BLOCK,
+        )
+        return sparse_idx, sparse_count, visible, cu_query, row_table
     _prepare_qsa_gbsa_rows_kernel[(rows,)](
         compact_indices,
         logical_positions,
