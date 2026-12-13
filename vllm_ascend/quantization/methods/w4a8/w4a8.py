@@ -149,6 +149,12 @@ class AscendW4A8DynamicFusedMoEMethod(AscendMoEScheme):
         # individual experts at runtime, so contiguous 3D W4A8 weight tensors
         # stay valid and avoid per-expert list overhead.
         self.use_expert_weight_list = vllm_config.parallel_config.enable_eplb is True and eplb_mode != "static"
+        # CANN op_compiler static kernels bake per-shape GMM tiling into
+        # OpExecCache; passing tuning_config=[0, 0, -1] conflicts with static
+        # kernel scalar UB addressing (AICore 507015).
+        self.enable_static_kernel = bool(
+            getattr(getattr(ascend_config, "ascend_compilation_config", None), "enable_static_kernel", False)
+        )
         if self.quant_method == ASCEND_QUANTIZATION_METHOD and self.tp_size > _MODELSLIM_SCALE_BIAS_PARTITIONS:
             raise ValueError(f"The current weight does not support moe part tp>{_MODELSLIM_SCALE_BIAS_PARTITIONS}.")
 
@@ -545,6 +551,52 @@ class AscendW4A8DynamicFusedMoEMethod(AscendMoEScheme):
             dispose_tensor(mlp_compute_input.hidden_states)
             return hidden_states, out_scale
 
+        # Fast path: unfused W4A8 GMM with tuning_config=[0,0,-1] + AscendC K3_gl
+        # (Zero-D2H OOD-safe group_list-trimmed SwiGLU+DynamicQuant).
+        # - On Prefill (num_tokens > 512, outside static-kernel decode ACLGraphs),
+        #   ALLGATHER uses full OOD-safe active_num = num_tokens * top_k; K3_gl
+        #   sums group_list on-device and skips all dead padding rows [sum(gl)..M)
+        #   without any host sync, beating CANN grouped_matmul_swiglu_quant_v2
+        #   under BOTH enable_static_kernel=False and True.
+        # - On Decode (num_tokens <= 512), only enable when static_kernel=False
+        #   because CANN's op_compiler static GMM binary for w1 hits AICore 507015
+        #   in OpExecCache.
+        num_tokens = _EXTRA_CTX.num_tokens
+        is_prefill_gmm = (
+            num_tokens is not None
+            and num_tokens > 512
+            and not torch.npu.is_current_stream_capturing()
+            and group_list_type == 1
+        )
+        is_decode_gmm = num_tokens is not None and num_tokens <= 512 and not self.enable_static_kernel
+        if (
+            not self.use_expert_weight_list
+            and mlp_compute_input.swiglu_limit is None
+            and (is_prefill_gmm or is_decode_gmm)
+            and w1_scale[0].shape[-1] in (1024, 1280)
+        ):
+            from vllm_ascend.models.qwen4_exp.ascendc import is_qwen4_ascendc_available
+
+            if is_qwen4_ascendc_available():
+                scale = [item.unsqueeze(-2) for item in w1_scale]
+                h1 = torch_npu.npu_grouped_matmul(
+                    x=[hidden_states],
+                    weight=w1,
+                    scale=scale,
+                    bias=bias1,
+                    per_token_scale=[pertoken_scale],
+                    split_item=2,
+                    group_type=0,
+                    group_list=group_list,
+                    group_list_type=group_list_type,
+                    output_dtype=torch.bfloat16,
+                    tuning_config=[0, 0, -1],
+                )[0]
+                dispose_tensor(mlp_compute_input.hidden_states)
+                if is_prefill_gmm:
+                    return torch.ops.vllm.qwen4_swiglu_dynamic_quant_gl(h1, group_list)
+                return torch.ops.vllm.qwen4_swiglu_dynamic_quant(h1)
+
         hidden_states, swiglu_out_scale = torch.ops._C_ascend.grouped_matmul_swiglu_quant_v2(
             x=hidden_states,
             weight=w1,
@@ -596,6 +648,23 @@ class AscendW4A8DynamicFusedMoEMethod(AscendMoEScheme):
         _, _, w2, w2_scale = self._get_mlp_weights(mlp_compute_input.layer)
         _, bias2 = self._get_mlp_scale_bias(mlp_compute_input.layer)
         group_list, group_list_type = self._maybe_convert_group_list(mlp_compute_input)
+        num_tokens = _EXTRA_CTX.num_tokens
+        is_prefill_gmm = (
+            num_tokens is not None
+            and num_tokens > 512
+            and not torch.npu.is_current_stream_capturing()
+        )
+        is_decode_gmm = num_tokens is not None and num_tokens <= 512 and not self.enable_static_kernel
+        gmm_kwargs: dict[str, Any] = {}
+        if (
+            not self.use_expert_weight_list
+            and (is_prefill_gmm or is_decode_gmm)
+            and hidden_states.shape[-1] in (512, 640)
+        ):
+            from vllm_ascend.models.qwen4_exp.ascendc import is_qwen4_ascendc_available
+
+            if is_qwen4_ascendc_available():
+                gmm_kwargs["tuning_config"] = [0, 0, -1]
         return torch_npu.npu_grouped_matmul(
             x=[hidden_states],
             weight=w2,
@@ -607,6 +676,7 @@ class AscendW4A8DynamicFusedMoEMethod(AscendMoEScheme):
             group_type=0,
             group_list=group_list,
             output_dtype=torch.bfloat16,
+            **gmm_kwargs,
         )[0]
 
     def process_weights_after_loading_modelslim(self, layer):
