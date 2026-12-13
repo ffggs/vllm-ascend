@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 from functools import wraps
 from typing import Any, Literal
 
@@ -314,6 +315,20 @@ def _wrap_ple_short_conv(original: Callable[..., Any]) -> Callable[..., Any]:
                 conv_state=conv_state,
                 conv_weights=conv_weights.to(dtype=inputs.dtype),
             )
+            if not use_pcp and layer_attn_metadata.checkpoint is not None:
+                exporter = getattr(self, "_ascend_ple_checkpoint_exporter", None)
+                if exporter is None:
+                    from vllm.model_executor.layers.mamba.checkpoint import MambaPrefillCheckpointExporter
+
+                    exporter = MambaPrefillCheckpointExporter(state_len=self.conv_state_len)
+                    self._ascend_ple_checkpoint_exporter = exporter
+                exporter.export(
+                    layer_attn_metadata.checkpoint,
+                    raw_qkv=conv_inputs[: layer_attn_metadata.num_actual_tokens],
+                    conv_state=conv_state.transpose(-1, -2),
+                    cu_seqlens=layer_attn_metadata.non_spec_query_start_loc,
+                    token_indices=layer_attn_metadata.non_spec_token_indx,
+                )
             if use_pcp:
                 residual.add_(pcp_scatter_tokens(conv_residual, pcp_size, self.prefix))
                 if outer_residual is not None:
@@ -361,6 +376,70 @@ def _patch_legacy_prefill(ple_layer_cls: type[Any]) -> None:
     setattr(ple_layer_cls, method_name, _short_conv_dilated_prefill_batched)
 
 
+def _patch_ple_internal_checkpoints(ple_layer_cls: type[Any]) -> None:
+    """Allow Qwen4Exp PLE short-conv layers to export internal prefill checkpoints."""
+    marker = "_ascend_ple_ckpt_patched"
+    if hasattr(ple_layer_cls, marker):
+        return
+    setattr(ple_layer_cls, marker, True)
+
+    from vllm.model_executor.layers.mamba.abstract import (
+        get_mamba_prefill_checkpoint_alignment,
+        get_mamba_prefill_checkpoint_grid,
+    )
+    from vllm.v1.kv_cache_interface import MambaSpec
+
+    from vllm_ascend.ascend_config import get_ascend_config
+    from vllm_ascend.ops.gdn_checkpoint import (
+        _ensure_checkpoint_builder_eagle_alignment,
+        _supports_checkpoint_boundary_policy,
+    )
+    from vllm_ascend.utils import get_mamba_cache_mode
+
+    orig_init = ple_layer_cls.__init__
+    orig_get_kv_cache_spec = ple_layer_cls.get_kv_cache_spec
+
+    @wraps(orig_init)
+    def _ascend_init(self, *args, **kwargs):
+        orig_init(self, *args, **kwargs)
+        vllm_config = kwargs.get("vllm_config")
+        if vllm_config is None and len(args) >= 2:
+            vllm_config = args[1]
+        enabled = False
+        if vllm_config is not None and get_ascend_config().gdn_internal_prefill_checkpoints:
+            if (
+                get_mamba_cache_mode(vllm_config.cache_config) == "align"
+                and vllm_config.parallel_config.prefill_context_parallel_size == 1
+                and not vllm_config.parallel_config.use_ubatching
+                and _supports_checkpoint_boundary_policy(vllm_config)
+            ):
+                _ensure_checkpoint_builder_eagle_alignment()
+                enabled = True
+        self._ascend_ple_checkpoint_enabled = enabled
+
+    def get_prefill_checkpoint_alignment(self) -> int | None:
+        return 1 if getattr(self, "_ascend_ple_checkpoint_enabled", False) else None
+
+    def get_kv_cache_spec(self, vllm_config):
+        spec = orig_get_kv_cache_spec(self, vllm_config)
+        if not isinstance(spec, MambaSpec) or "num_prefill_checkpoint_blocks" not in MambaSpec.__dataclass_fields__:
+            return spec
+        if (
+            self.get_prefill_checkpoint_alignment() is None
+            or get_mamba_prefill_checkpoint_alignment(vllm_config) is None
+        ):
+            return spec
+        return replace(
+            spec,
+            num_prefill_checkpoint_blocks=1,
+            prefill_checkpoint_alignment=get_mamba_prefill_checkpoint_grid(vllm_config),
+        )
+
+    ple_layer_cls.__init__ = _ascend_init
+    ple_layer_cls.get_prefill_checkpoint_alignment = get_prefill_checkpoint_alignment
+    ple_layer_cls.get_kv_cache_spec = get_kv_cache_spec
+
+
 def patch_upstream_ple_short_conv() -> None:
     """Install Ascend PLE runtime adaptations on the upstream classes."""
     from vllm.models.qwen4_exp.amd import ple_layer as upstream_ple_layer
@@ -379,6 +458,7 @@ def patch_upstream_ple_short_conv() -> None:
         Qwen4ExpPLELayer._short_conv = _wrap_ple_short_conv(original)
 
     patch_modelslim_ple()
+    _patch_ple_internal_checkpoints(Qwen4ExpPLELayer)
 
     _patch_legacy_prefill(Qwen4ExpPLELayer)
 

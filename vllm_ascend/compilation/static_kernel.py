@@ -25,6 +25,16 @@ STATIC_KERNEL_BLACKLIST = (
     "TransposeQuantBatchMatMul",  # dsv4 950
     "QuantLightningIndexer",  # glm5.2 950
     "PoolKeyIndexer",  # glm5.3-flash
+    # fla_npu GDN chunk prefill/verify AscendC ops fail with AICore 507015 when
+    # recompiled by npugraph_ex static_kernel (e.g. Qwen4 MTP>=4); keep their
+    # native AscendC binaries while compiling all other decode ops statically.
+    "ChunkGatedDeltaRuleFwdPrepare",
+    "ChunkGatedDeltaRuleFwdH",
+    "ChunkGatedDeltaRuleFwd",
+    "ChunkFwdH",
+    "ChunkFwdO",
+    "ChunkLocalCumsum",
+    "ChunkScaledDotKkt",
 )
 
 

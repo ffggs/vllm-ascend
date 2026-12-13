@@ -1067,7 +1067,7 @@ class BaseDeviceAdaptor:
             use_qk_l2norm_in_kernel=True,
             use_beta_sigmoid_in_kernel=False,
             allow_neg_eigval=False,
-            disable_recompute=False,
+            disable_recompute=True,
             state_v_first=True,
         )
         if keep_meta is not None:

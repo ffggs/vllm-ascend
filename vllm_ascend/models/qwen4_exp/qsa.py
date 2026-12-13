@@ -118,6 +118,38 @@ QSA_INDEXER_KERNEL_BLOCK_SIZE = 512
 QSAKVCache: TypeAlias = tuple[torch.Tensor, ...]
 
 
+def _patch_qsa_raw_key_cache_ring_capacity() -> None:
+    """Round QSA raw-key ring capacity up to a divisor of block_size so MTP >= 5 works."""
+    if getattr(QSARawKeyCache, "_ascend_ring_divisor_patched", False):
+        return
+    orig_get_spec = QSARawKeyCache.get_kv_cache_spec
+
+    def _get_kv_cache_spec_divisible(self, vllm_config: VllmConfig) -> KVCacheSpec:
+        from vllm.utils.math_utils import round_up
+        from vllm.v1.kv_cache_interface import CircularBufferSpec
+
+        span = self.compress_ratio + vllm_config.num_speculative_tokens
+        capacity = round_up(span, self.compress_ratio)
+        block_size = self.cache_config.block_size
+        while capacity < block_size and block_size % capacity != 0:
+            capacity += self.compress_ratio
+        if block_size % capacity != 0:
+            return orig_get_spec(self, vllm_config)
+        return CircularBufferSpec(
+            block_size=capacity,
+            num_kv_heads=1,
+            head_size=self.head_size,
+            head_size_v=0,
+            dtype=self.dtype,
+        )
+
+    QSARawKeyCache.get_kv_cache_spec = _get_kv_cache_spec_divisible  # type: ignore[method-assign]
+    QSARawKeyCache._ascend_ring_divisor_patched = True  # type: ignore[attr-defined]
+
+
+_patch_qsa_raw_key_cache_ring_capacity()
+
+
 def _gather_pcp_cache_rows(
     rows: torch.Tensor, pcp_context: "AscendPCPAttentionContext", num_write_tokens: int
 ) -> torch.Tensor:
