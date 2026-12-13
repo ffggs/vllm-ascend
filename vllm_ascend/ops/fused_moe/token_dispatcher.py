@@ -20,6 +20,7 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+import os
 from abc import ABC, abstractmethod
 from typing import Generic
 
@@ -30,7 +31,7 @@ from vllm.distributed.parallel_state import get_ep_group
 from vllm.model_executor.layers.fused_moe.all2all_utils import get_ep_all2all_manager
 
 from vllm_ascend.ascend_config import get_ascend_config
-from vllm_ascend.ascend_forward_context import get_mc2_tokens_capacity, get_standard_mc2_capacity
+from vllm_ascend.ascend_forward_context import _EXTRA_CTX, get_mc2_tokens_capacity, get_standard_mc2_capacity
 from vllm_ascend.device.device_op import DeviceOperator
 from vllm_ascend.device.hardware_profile import HardwareCapability, get_current_hardware_profile
 from vllm_ascend.distributed.parallel_state import get_mc2_group
@@ -374,6 +375,21 @@ class TokenDispatcherWithAllGather(MoETokenDispatcher[MoEAllGatherCombineMetadat
         self.num_experts_local = (
             num_experts_local.item() if torch.is_tensor(num_experts_local) else int(num_experts_local)
         )
+        # Scope zero-sync Static-EPLB Prefill AllGather compaction to Qwen4-family
+        # models (validated with balanced zero-redundancy placement) unless forced.
+        compact_env = os.environ.get("VLLM_ASCEND_STATIC_EPLB_COMPACT_AG", "auto").lower()
+        if compact_env in ("0", "false", "off"):
+            self._allow_static_eplb_compact_ag = False
+        elif compact_env in ("1", "true", "force", "on"):
+            self._allow_static_eplb_compact_ag = True
+        else:
+            hf_cfg = getattr(getattr(get_current_vllm_config(), "model_config", None), "hf_config", None)
+            mtype = getattr(hf_cfg, "model_type", "")
+            text_mtype = getattr(getattr(hf_cfg, "text_config", None), "model_type", "")
+            self._allow_static_eplb_compact_ag = (
+                mtype in ("qwen4_exp", "qwen4_moe", "qwen4_moe_text")
+                or text_mtype in ("qwen4_exp", "qwen4_moe", "qwen4_moe_text")
+            )
 
     def token_dispatch(
         self,
@@ -436,17 +452,22 @@ class TokenDispatcherWithAllGather(MoETokenDispatcher[MoEAllGatherCombineMetadat
             global_num_experts = len(expert_map) + global_redundant_expert_num
             mask = expert_map[topk_ids] != -1
             topk_weights = topk_weights * mask
-            first_expert_idx = get_ep_group().rank_in_group * self.num_experts_local
+            ep_group = get_ep_group()
+            first_expert_idx = ep_group.rank_in_group * self.num_experts_local
             last_expert_idx = first_expert_idx + self.num_experts_local
+            # Always use the full OOD-safe active_num = num_tokens * top_k
+            # (zero D2H sync, zero risk of AICore 507015 on skewed OOD prompts).
+            active_num = num_tokens * self.top_k
         else:
             first_expert_idx = 0
             last_expert_idx = self.num_experts_local
             global_num_experts = self.num_experts_local
+            active_num = num_tokens * self.top_k
         sorted_hidden_states, expanded_row_idx, expert_tokens, dynamic_scale = DeviceOperator.npu_moe_init_routing(
             hidden_states,
             topk_ids,
             scale=dynamic_scale,
-            active_num=num_tokens * self.top_k,
+            active_num=active_num,
             expert_num=global_num_experts,
             expert_tokens_num_type=1,
             expert_tokens_num_flag=True,
