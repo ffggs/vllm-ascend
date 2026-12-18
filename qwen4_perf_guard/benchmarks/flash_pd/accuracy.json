@@ -1,0 +1,35 @@
+{
+  "first_tok_match": "5/5",
+  "prompts": [
+    {
+      "idx": 0,
+      "first_tok_match": true,
+      "char_prefix_match": 108,
+      "ref_chars": 146
+    },
+    {
+      "idx": 1,
+      "first_tok_match": true,
+      "char_prefix_match": 16,
+      "ref_chars": 142
+    },
+    {
+      "idx": 2,
+      "first_tok_match": true,
+      "char_prefix_match": 64,
+      "ref_chars": 170
+    },
+    {
+      "idx": 3,
+      "first_tok_match": true,
+      "char_prefix_match": 26,
+      "ref_chars": 60
+    },
+    {
+      "idx": 4,
+      "first_tok_match": true,
+      "char_prefix_match": 74,
+      "ref_chars": 167
+    }
+  ]
+}

@@ -1,0 +1,382 @@
+{
+  "timestamp": "2026-12-13 18:09:02",
+  "base_url": "http://127.0.0.1:18861",
+  "model": "Qwen4-35B-A3B",
+  "scenarios": {
+    "prefill_8k": {
+      "num_runs": 3,
+      "prompt_tokens": 8192,
+      "completion_tokens": 1024,
+      "ttft_mean_s": 0.31835114645461243,
+      "ttft_median_s": 0.3102064481936395,
+      "ttft_min_s": 0.3035313091240823,
+      "ttft_max_s": 0.3413156820461154,
+      "ttft_all_s": [
+        0.3035313091240823,
+        0.3102064481936395,
+        0.3413156820461154
+      ],
+      "tpot_mean_ms": 6.392980303794981,
+      "tpot_median_ms": 6.3703693003409185,
+      "e2e_mean_s": 6.8585540580873685,
+      "decode_tok_s_mean": 156.43676621644707,
+      "metrics_delta": {
+        "vllm:prompt_tokens_total": 24576.0,
+        "vllm:prefix_cache_queries_total": 24576.0,
+        "vllm:prefix_cache_hits_total": 0.0,
+        "vllm:spec_decode_num_draft_tokens_total": 2790.0,
+        "vllm:spec_decode_num_accepted_tokens_total": 2141.0,
+        "vllm:spec_decode_num_drafts_total": 930.0,
+        "vllm:generation_tokens_total": 3072.0,
+        "prefix_cache_hit_rate": 0.0,
+        "spec_decode_acceptance_rate": 0.7673835125448029,
+        "spec_decode_mean_tokens_per_step": 3.3021505376344087
+      },
+      "runs": [
+        {
+          "t_start": 2260882.872448262,
+          "t_first": 2260883.175979571,
+          "t_last": 2260889.692867365,
+          "t_end": 2260889.693077786,
+          "ttft_s": 0.3035313091240823,
+          "e2e_s": 6.820629524067044,
+          "decode_s": 6.51688779424876,
+          "tpot_ms": 6.3703693003409185,
+          "prompt_tokens": 8192,
+          "completion_tokens": 1024,
+          "chunk_count": 310,
+          "sample_output": "250] Through careful operator fusion, persistent kernel scheduling, communication-computation overlap, and graph-level execution, inference latency can approach"
+        },
+        {
+          "t_start": 2260889.693475539,
+          "t_first": 2260890.003681987,
+          "t_last": 2260896.631830714,
+          "t_end": 2260896.632014975,
+          "ttft_s": 0.3102064481936395,
+          "e2e_s": 6.938539436087012,
+          "decode_s": 6.628148727118969,
+          "tpot_ms": 6.479128765512189,
+          "prompt_tokens": 8192,
+          "completion_tokens": 1024,
+          "chunk_count": 315,
+          "sample_output": " token dynamically routes to a sparse subset of expert feed-forward networks while a shared expert captures common linguistic patterns across layers. [Section 3"
+        },
+        {
+          "t_start": 2260896.632335677,
+          "t_first": 2260896.973651359,
+          "t_last": 2260903.44867139,
+          "t_end": 2260903.448828891,
+          "ttft_s": 0.3413156820461154,
+          "e2e_s": 6.81649321410805,
+          "decode_s": 6.475020030979067,
+          "tpot_ms": 6.329442845531835,
+          "prompt_tokens": 8192,
+          "completion_tokens": 1024,
+          "chunk_count": 308,
+          "sample_output": " Through careful operator fusion, persistent kernel scheduling, communication-computation overlap, and graph-level execution, inference latency can approach the"
+        }
+      ]
+    },
+    "prefill_16k": {
+      "num_runs": 3,
+      "prompt_tokens": 16384,
+      "completion_tokens": 1024,
+      "ttft_mean_s": 0.5446876656884948,
+      "ttft_median_s": 0.5488097560591996,
+      "ttft_min_s": 0.5339643289335072,
+      "ttft_max_s": 0.5512889120727777,
+      "ttft_all_s": [
+        0.5339643289335072,
+        0.5488097560591996,
+        0.5512889120727777
+      ],
+      "tpot_mean_ms": 6.51770407569456,
+      "tpot_median_ms": 6.495577973729675,
+      "e2e_mean_s": 7.212523422669619,
+      "decode_tok_s_mean": 153.46135926563014,
+      "metrics_delta": {
+        "vllm:prompt_tokens_total": 49152.0,
+        "vllm:prefix_cache_queries_total": 49152.0,
+        "vllm:prefix_cache_hits_total": 0.0,
+        "vllm:spec_decode_num_draft_tokens_total": 2835.0,
+        "vllm:spec_decode_num_accepted_tokens_total": 2128.0,
+        "vllm:spec_decode_num_drafts_total": 945.0,
+        "vllm:generation_tokens_total": 3072.0,
+        "prefix_cache_hit_rate": 0.0,
+        "spec_decode_acceptance_rate": 0.7506172839506173,
+        "spec_decode_mean_tokens_per_step": 3.251851851851852
+      },
+      "runs": [
+        {
+          "t_start": 2260904.277804327,
+          "t_first": 2260904.811768656,
+          "t_last": 2260911.372089147,
+          "t_end": 2260911.372459039,
+          "ttft_s": 0.5339643289335072,
+          "e2e_s": 7.094654711894691,
+          "decode_s": 6.560320490971208,
+          "tpot_ms": 6.412825504370682,
+          "prompt_tokens": 16384,
+          "completion_tokens": 1024,
+          "chunk_count": 311,
+          "sample_output": " hybrid linear attention and sparse full attention architectures achieve efficient long-context scaling while maintaining strong reasoning accuracy across mathe"
+        },
+        {
+          "t_start": 2260911.372940932,
+          "t_first": 2260911.921750688,
+          "t_last": 2260918.719287738,
+          "t_end": 2260918.719431158,
+          "ttft_s": 0.5488097560591996,
+          "e2e_s": 7.3464902262203395,
+          "decode_s": 6.7975370502099395,
+          "tpot_ms": 6.644708748983323,
+          "prompt_tokens": 16384,
+          "completion_tokens": 1024,
+          "chunk_count": 322,
+          "sample_output": "\u6279\u91cf\u89e3\u7801\u9636\u6bb5\u5448\u73b0\u51fa\u622a\u7136\u4e0d\u540c\u7684\u8ba1\u7b97\u4e0e\u8bbf\u5b58\u7279\u5f81\uff1a\u9884\u586b\u5145\u9636\u6bb5\u4ee5\u77e9\u9635\u4e58\u7b97\u529b\u4e3a\u4e3b\uff0c\u800c\u89e3\u7801\u9636\u6bb5\u5219\u53d7\u9650\u4e8e\u6743\u91cd\u4e0e\u952e\u503c\u7f13\u5b58\u7684\u663e\u5b58\u5e26\u5bbd\u3002 [Section 3436] Through careful operator fusion, persistent kernel scheduling, communication-computati"
+        },
+        {
+          "t_start": 2260918.719779131,
+          "t_first": 2260919.271068043,
+          "t_last": 2260925.91604431,
+          "t_end": 2260925.916204461,
+          "ttft_s": 0.5512889120727777,
+          "e2e_s": 7.196425329893827,
+          "decode_s": 6.6449762671254575,
+          "tpot_ms": 6.495577973729675,
+          "prompt_tokens": 16384,
+          "completion_tokens": 1024,
+          "chunk_count": 315,
+          "sample_output": " sparse full attention architectures achieve efficient long-context scaling while maintaining strong reasoning accuracy across mathematical, scientific, and cod"
+        }
+      ]
+    },
+    "prefill_128k90": {
+      "num_runs": 3,
+      "prompt_tokens": 131072,
+      "completion_tokens": 1024,
+      "ttft_mean_s": 0.6201396410663923,
+      "ttft_median_s": 0.5319662550464272,
+      "ttft_min_s": 0.5286370529793203,
+      "ttft_max_s": 0.7998156151734293,
+      "ttft_all_s": [
+        0.7998156151734293,
+        0.5286370529793203,
+        0.5319662550464272
+      ],
+      "tpot_mean_ms": 6.677970677400576,
+      "tpot_median_ms": 6.665063162997933,
+      "e2e_mean_s": 7.45184563845396,
+      "decode_tok_s_mean": 149.78139071741046,
+      "metrics_delta": {
+        "vllm:prompt_tokens_total": 393216.0,
+        "vllm:prefix_cache_queries_total": 393216.0,
+        "vllm:prefix_cache_hits_total": 355328.0,
+        "vllm:spec_decode_num_draft_tokens_total": 2841.0,
+        "vllm:spec_decode_num_accepted_tokens_total": 2124.0,
+        "vllm:spec_decode_num_drafts_total": 947.0,
+        "vllm:generation_tokens_total": 3072.0,
+        "prefix_cache_hit_rate": 0.9036458333333334,
+        "spec_decode_acceptance_rate": 0.747624076029567,
+        "spec_decode_mean_tokens_per_step": 3.242872228088701
+      },
+      "configured_prefix_len": 118784,
+      "configured_prefix_ratio": 0.90625,
+      "runs": [
+        {
+          "t_start": 2260931.260893305,
+          "t_first": 2260932.06070892,
+          "t_last": 2260939.026990668,
+          "t_end": 2260939.027129559,
+          "ttft_s": 0.7998156151734293,
+          "e2e_s": 7.766236254014075,
+          "decode_s": 6.966281747911125,
+          "tpot_ms": 6.809659577625734,
+          "prompt_tokens": 131072,
+          "completion_tokens": 1024,
+          "chunk_count": 323,
+          "sample_output": " memory to accelerate quantized W4A8 and W8A8 inference workloads. [Section 297] \u73b0\u4ee3\u5927\u6a21\u578b\u63a8\u7406\u7cfb\u7edf\u5728\u957f\u4e0a\u4e0b\u6587\u9884\u586b\u5145\u548c\u6279\u91cf\u89e3\u7801\u9636\u6bb5\u5448\u73b0\u51fa\u622a\u7136\u4e0d\u540c\u7684\u8ba1\u7b97\u4e0e\u8bbf\u5b58\u7279\u5f81\uff1a\u9884\u586b\u5145\u9636\u6bb5\u4ee5\u77e9\u9635\u4e58\u7b97\u529b\u4e3a\u4e3b\uff0c\u800c\u89e3\u7801\u9636\u6bb5\u5219\u53d7\u9650\u4e8e\u6743\u91cd\u4e0e\u952e\u503c\u7f13\u5b58\u7684\u663e\u5b58\u5e26\u5bbd\u3002 [S"
+        },
+        {
+          "t_start": 2260939.027867444,
+          "t_first": 2260939.556504497,
+          "t_last": 2260946.266555142,
+          "t_end": 2260946.266694453,
+          "ttft_s": 0.5286370529793203,
+          "e2e_s": 7.238827009219676,
+          "decode_s": 6.710050645284355,
+          "tpot_ms": 6.559189291578059,
+          "prompt_tokens": 131072,
+          "completion_tokens": 1024,
+          "chunk_count": 311,
+          "sample_output": "08] Huawei Ascend neural processing units combine high-throughput matrix multiplication cubes with programmable vector engines and high-bandwidth memory to acce"
+        },
+        {
+          "t_start": 2260946.267421768,
+          "t_first": 2260946.799388023,
+          "t_last": 2260953.617747639,
+          "t_end": 2260953.61789542,
+          "ttft_s": 0.5319662550464272,
+          "e2e_s": 7.35047365212813,
+          "decode_s": 6.8183596157468855,
+          "tpot_ms": 6.665063162997933,
+          "prompt_tokens": 131072,
+          "completion_tokens": 1024,
+          "chunk_count": 316,
+          "sample_output": " to a sparse subset of expert feed-forward networks while a shared expert captures common linguistic patterns across layers. [Section 320] Huawei Ascend neural "
+        }
+      ]
+    },
+    "decode_bs16": {
+      "batch_size": 16,
+      "input_len": 1024,
+      "output_len": 512,
+      "iters": 3,
+      "aggregate_output_tok_s_mean": 1102.603753855899,
+      "pure_decode_tok_s_mean": 1141.098732943717,
+      "steady_state_bs16_tok_s_mean": 1500.1455519284486,
+      "per_req_tpot_mean_ms": 10.762928798342905,
+      "bs_x_per_req_tok_s_mean": 1489.4363648285512,
+      "mtp_mean_tokens_per_step": 2.7731314309141872,
+      "runs": [
+        {
+          "iter": 1,
+          "batch_size": 16,
+          "input_len": 1024,
+          "output_len": 512,
+          "total_wall_s": 7.369418276939541,
+          "total_output_tokens": 8192,
+          "aggregate_output_tok_s": 1111.6209844723417,
+          "pure_decode_wall_s": 7.104434486012906,
+          "pure_decode_tok_s": 1150.8305152361916,
+          "overlap_window_s": 4.622970842756331,
+          "steady_state_bs16_tok_s": 1552.4348986091693,
+          "per_req_tpot_mean_ms": 10.307832029620787,
+          "per_req_decode_tok_s": 97.01361034273556,
+          "bs_x_per_req_tok_s": 1552.217765483769,
+          "ttft_mean_s": 0.6772829278488643,
+          "ttft_max_s": 0.7059213183820248,
+          "metrics_delta": {
+            "vllm:prompt_tokens_total": 16384.0,
+            "vllm:prefix_cache_queries_total": 16384.0,
+            "vllm:prefix_cache_hits_total": 0.0,
+            "vllm:spec_decode_num_draft_tokens_total": 8553.0,
+            "vllm:spec_decode_num_accepted_tokens_total": 5340.0,
+            "vllm:spec_decode_num_drafts_total": 2851.0,
+            "vllm:generation_tokens_total": 8192.0,
+            "prefix_cache_hit_rate": 0.0,
+            "spec_decode_acceptance_rate": 0.6243423360224483,
+            "spec_decode_mean_tokens_per_step": 2.8730270080673446
+          }
+        },
+        {
+          "iter": 2,
+          "batch_size": 16,
+          "input_len": 1024,
+          "output_len": 512,
+          "total_wall_s": 7.5218969183042645,
+          "total_output_tokens": 8192,
+          "aggregate_output_tok_s": 1089.086980182494,
+          "pure_decode_wall_s": 7.251433212310076,
+          "pure_decode_tok_s": 1127.5012484594597,
+          "overlap_window_s": 4.629837268032134,
+          "steady_state_bs16_tok_s": 1417.9900237170996,
+          "per_req_tpot_mean_ms": 11.421247360040478,
+          "per_req_decode_tok_s": 87.55611085867034,
+          "bs_x_per_req_tok_s": 1400.8977737387254,
+          "ttft_mean_s": 0.6830993385810871,
+          "ttft_max_s": 0.7117712069302797,
+          "metrics_delta": {
+            "vllm:prompt_tokens_total": 16384.0,
+            "vllm:prefix_cache_queries_total": 16384.0,
+            "vllm:prefix_cache_hits_total": 0.0,
+            "vllm:spec_decode_num_draft_tokens_total": 9405.0,
+            "vllm:spec_decode_num_accepted_tokens_total": 5063.0,
+            "vllm:spec_decode_num_drafts_total": 3135.0,
+            "vllm:generation_tokens_total": 8192.0,
+            "prefix_cache_hit_rate": 0.0,
+            "spec_decode_acceptance_rate": 0.5383306751727804,
+            "spec_decode_mean_tokens_per_step": 2.614992025518341
+          }
+        },
+        {
+          "iter": 3,
+          "batch_size": 16,
+          "input_len": 1024,
+          "output_len": 512,
+          "total_wall_s": 7.39949020370841,
+          "total_output_tokens": 8192,
+          "aggregate_output_tok_s": 1107.1032969128612,
+          "pure_decode_wall_s": 7.140833155252039,
+          "pure_decode_tok_s": 1144.9644351354998,
+          "overlap_window_s": 4.6572811380028725,
+          "steady_state_bs16_tok_s": 1530.0117334590768,
+          "per_req_tpot_mean_ms": 10.559707005367452,
+          "per_req_decode_tok_s": 94.69959720394746,
+          "bs_x_per_req_tok_s": 1515.1935552631594,
+          "ttft_mean_s": 0.8759828384208959,
+          "ttft_max_s": 0.946371107827872,
+          "metrics_delta": {
+            "vllm:prompt_tokens_total": 16384.0,
+            "vllm:prefix_cache_queries_total": 16384.0,
+            "vllm:prefix_cache_hits_total": 0.0,
+            "vllm:spec_decode_num_draft_tokens_total": 8682.0,
+            "vllm:spec_decode_num_accepted_tokens_total": 5300.0,
+            "vllm:spec_decode_num_drafts_total": 2894.0,
+            "vllm:generation_tokens_total": 8192.0,
+            "prefix_cache_hit_rate": 0.0,
+            "spec_decode_acceptance_rate": 0.6104584197189588,
+            "spec_decode_mean_tokens_per_step": 2.8313752591568764
+          }
+        }
+      ]
+    }
+  },
+  "name": "final_reorg_c7_35b_tp4_sk1",
+  "git_rev": "af5ca677c",
+  "accuracy_check": {
+    "first_tok_match": "5/5",
+    "prompts": [
+      {
+        "idx": 0,
+        "first_tok_match": true,
+        "char_prefix_match": 150,
+        "ref_chars": 150,
+        "gen_preview": " Paris. The capital of Germany is Berlin. The capital of Ita",
+        "ref_preview": " Paris. The capital of Germany is Berlin. The capital of Ita"
+      },
+      {
+        "idx": 1,
+        "first_tok_match": true,
+        "char_prefix_match": 32,
+        "ref_chars": 145,
+        "gen_preview": " 15\n\n15 is a composite number.\n\nComposite numbers are positi",
+        "ref_preview": " 15\n\n15 is a composite number.\n\nA composite number is a posi"
+      },
+      {
+        "idx": 2,
+        "first_tok_match": true,
+        "char_prefix_match": 99,
+        "ref_chars": 99,
+        "gen_preview": "    if n <= 1:\n        return n\n    else:\n        return fib",
+        "ref_preview": "    if n <= 1:\n        return n\n    else:\n        return fib"
+      },
+      {
+        "idx": 3,
+        "first_tok_match": true,
+        "char_prefix_match": 34,
+        "ref_chars": 165,
+        "gen_preview": "\n\nMixture-of-Experts (MoE) models function by employing a ga",
+        "ref_preview": "\n\nMixture-of-Experts (MoE) models operate by utilizing a gat"
+      },
+      {
+        "idx": 4,
+        "first_tok_match": true,
+        "char_prefix_match": 7,
+        "ref_chars": 48,
+        "gen_preview": "\u6607\u817e 910 \u4e0e\u6607\u817e 310 \u7684\u533a\u522b\u3001\u652f\u6301\u7684 AI \u6846\u67b6\u3001\u4e0e GPU \u7684\u5bf9\u6bd4\u4f18\u52bf\u3002\n\n\u6607\u817e",
+        "ref_preview": "\u6607\u817e 910 \u548c\u6607\u817e 310 \u7684\u533a\u522b\uff0c\u4ee5\u53ca\u5b83\u4eec\u5206\u522b\u9002\u7528\u4e8e\u4ec0\u4e48\u573a\u666f\uff1f\n\n\u534e\u4e3a\u6607\u817e\u7cfb\u5217 AI \u5904\u7406\u5668"
+      }
+    ]
+  }
+}

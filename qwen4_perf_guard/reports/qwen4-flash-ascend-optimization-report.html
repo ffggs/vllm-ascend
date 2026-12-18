@@ -1,0 +1,1052 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Qwen4-35B / Qwen3.8-Flash-Next · Ascend A3 优化与 vllm-ascend 落地复盘</title>
+<style>
+:root{
+  --ink:#1b1f24; --muted:#5b6570; --faint:#8b95a1;
+  --line:#e3e7ec; --panel:#f6f8fa; --white:#fff;
+  --red:#c8102e; --blue:#1f5fbf; --teal:#0f7f6c; --amber:#a86400;
+}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{
+  background:#0f1216;
+  font-family:"Microsoft YaHei","PingFang SC","Hiragino Sans GB","Source Han Sans SC",-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+  color:var(--ink);
+  overflow:hidden;
+}
+#viewport{position:fixed;inset:0;display:flex;align-items:center;justify-content:center}
+#stage{width:1280px;height:720px;position:relative;transform-origin:center center;background:var(--white);box-shadow:0 20px 60px rgba(0,0,0,.45)}
+
+.slide{
+  position:absolute;inset:0;padding:42px 54px 38px;
+  display:flex;flex-direction:column;
+  opacity:0;visibility:hidden;transition:opacity .22s ease;
+  background:var(--white);
+  overflow:hidden;
+}
+.slide.active{opacity:1;visibility:visible}
+
+.kicker{font-size:12px;letter-spacing:.08em;color:var(--red);font-weight:700;margin:0 0 5px}
+.kicker.appx{color:var(--blue)}
+h1.title{font-size:29px;line-height:1.25;margin:0 0 4px;font-weight:700;letter-spacing:-.01em}
+h1.title.big{font-size:41px}
+.subtitle{font-size:14px;color:var(--muted);margin:0;line-height:1.55}
+.head-rule{height:3px;width:64px;background:var(--red);margin:12px 0 16px}
+.head-rule.appx{background:var(--blue)}
+
+.content{flex:1;min-height:0}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+.grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:14px}
+.grid4{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
+
+.card{background:var(--panel);border:1px solid var(--line);border-radius:4px;padding:12px 15px}
+.card h3{margin:0 0 7px;font-size:14.5px;font-weight:700}
+.card p{margin:0;font-size:12.5px;line-height:1.6;color:var(--muted)}
+.card .num{font-size:24px;font-weight:700;color:var(--red);line-height:1.15;display:block}
+.card .num.small{font-size:19px}
+.card .num.teal{color:var(--teal)}
+.card .lbl{font-size:11px;color:var(--faint);margin-top:4px;display:block;line-height:1.45}
+
+ul.bul{margin:0;padding-left:17px}
+ul.bul li{font-size:12.5px;line-height:1.62;margin-bottom:4px}
+ul.bul li b{color:var(--ink)}
+.small{font-size:11.8px;color:var(--muted);line-height:1.55}
+.tiny{font-size:10.6px;color:var(--faint);line-height:1.5}
+
+table.tbl{width:100%;border-collapse:collapse;font-size:11.8px}
+table.tbl th{background:#eef1f5;border:1px solid var(--line);padding:5px 7px;text-align:left;font-weight:700;color:var(--ink);font-size:11.2px}
+table.tbl td{border:1px solid var(--line);padding:5px 7px;vertical-align:top;line-height:1.45;color:#333a42}
+table.tbl td.c,table.tbl th.c{text-align:center}
+table.tbl td.n,table.tbl th.n{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+table.tbl.compact{font-size:10.6px}
+table.tbl.compact th{font-size:10.2px;padding:4px 6px}
+table.tbl.compact td{padding:4px 6px;line-height:1.4}
+table.tbl tr.hl td{background:#fdf3f4}
+table.tbl tr.hl-teal td{background:#eefaf6}
+table.tbl tr.grp td{background:#f3f5f8;font-weight:700;color:var(--ink)}
+td code,.mono{font-family:Consolas,"SF Mono",Menlo,monospace;font-size:10.5px;color:#2c3e50}
+.pill{display:inline-block;padding:1px 6px;border-radius:100px;font-size:10px;font-weight:700;border:1px solid;white-space:nowrap}
+.pill.ok{color:var(--teal);border-color:#bfe3da;background:#eefaf6}
+.pill.no{color:var(--red);border-color:#f0c9cf;background:#fdf3f4}
+.pill.mid{color:var(--amber);border-color:#ecd8b4;background:#fdf8ee}
+.pill.blue{color:var(--blue);border-color:#c6d7f2;background:#f0f5fd}
+
+.foot{position:absolute;left:54px;right:54px;bottom:13px;display:flex;justify-content:space-between;align-items:center;font-size:10.2px;color:var(--faint);border-top:1px solid var(--line);padding-top:5px}
+
+/* waterfall / bars */
+.wf{display:flex;flex-direction:column;gap:4px;margin:6px 0}
+.wf .w{display:flex;align-items:center;gap:8px;font-size:11px}
+.wf .w .wname{width:166px;color:var(--muted);flex:none}
+.wf .w .wtrack{display:block;flex:1;background:#eef1f5;height:13px;position:relative;border-radius:2px;overflow:hidden}
+.wf .w .wfill{display:block;height:100%;background:var(--amber)}
+.wf .w .wfill.blue{background:var(--blue)}
+.wf .w .wfill.red{background:var(--red)}
+.wf .w .wfill.teal{background:var(--teal)}
+.wf .w .wval{width:72px;text-align:right;font-weight:700;flex:none;font-variant-numeric:tabular-nums}
+
+/* timeline */
+.timeline{position:relative;margin-top:6px}
+.timeline .tl-line{position:absolute;left:0;right:0;top:8px;height:2px;background:var(--line)}
+.tl-items{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+.tl-item{position:relative;padding-top:20px}
+.tl-item:before{content:"";position:absolute;left:0;top:3px;width:10px;height:10px;border-radius:50%;background:var(--red);box-shadow:0 0 0 3px #fdeef1}
+.tl-item .d{font-size:10.5px;font-weight:700;color:var(--red)}
+.tl-item .t{font-size:12px;font-weight:700;margin:2px 0}
+.tl-item .b{font-size:10.5px;color:var(--muted);line-height:1.45}
+
+/* numbered list */
+.numlist{counter-reset:step}
+.numlist .item{position:relative;padding:6px 0 6px 32px;border-bottom:1px dashed var(--line)}
+.numlist .item:last-child{border-bottom:none}
+.numlist .item:before{counter-increment:step;content:counter(step);position:absolute;left:0;top:7px;width:20px;height:20px;border-radius:50%;background:var(--blue);color:#fff;font-size:10.5px;font-weight:700;display:flex;align-items:center;justify-content:center}
+.numlist .item .h{font-size:12.5px;font-weight:700;margin-bottom:2px}
+.numlist .item .d{font-size:11px;color:var(--muted);line-height:1.48}
+
+/* cover */
+.cover{justify-content:center;background:linear-gradient(135deg,#fff 0%,#fff 62%,#f4f7fa 100%)}
+.cover .kicker{font-size:13px}
+.cover .meta{display:flex;gap:24px;margin-top:20px;flex-wrap:wrap}
+.cover .meta div{font-size:11.8px;color:var(--muted);line-height:1.5}
+.cover .meta div b{display:block;color:var(--ink);font-size:12.5px}
+.chips{display:grid;grid-template-columns:repeat(5,1fr);gap:10px;margin-top:22px}
+.chip{border:1px solid var(--line);border-radius:4px;padding:9px 11px;background:#fff}
+.chip .k{font-size:10.2px;color:var(--faint);line-height:1.35}
+.chip .v{font-size:18px;font-weight:700;color:var(--red);font-variant-numeric:tabular-nums;margin:3px 0 2px}
+.chip .v.teal{color:var(--teal)}
+.chip .s{font-size:10.2px;color:var(--muted);line-height:1.35}
+
+.chart-wrap{width:100%;height:530px;display:flex;align-items:center;justify-content:center}
+
+/* hud */
+#hud{position:fixed;bottom:12px;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:14px;
+  background:rgba(20,24,30,.86);color:#cfd6de;padding:6px 14px;border-radius:100px;font-size:12px;z-index:50;backdrop-filter:blur(4px)}
+#hud button{background:none;border:1px solid #3a4250;color:#cfd6de;border-radius:100px;padding:3px 10px;cursor:pointer;font-size:12px}
+#hud button:hover{border-color:#7f8b9c;color:#fff}
+#dots{display:flex;gap:4px}
+#dots i{width:6px;height:6px;border-radius:50%;background:#4a5462;cursor:pointer;display:block}
+#dots i.on{background:var(--red);width:14px;border-radius:100px}
+#progress{position:fixed;top:0;left:0;height:3px;background:var(--red);z-index:60;transition:width .18s}
+
+/* menu */
+#menu{position:fixed;inset:0;background:rgba(10,13,17,.94);z-index:100;display:none;padding:40px 60px;overflow:auto}
+#menu.open{display:block}
+#menu h2{color:#e9eef4;font-size:18px;margin:0 0 18px}
+#menu .mgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:10px}
+#menu a{display:block;padding:10px 12px;border:1px solid #2a313c;border-radius:4px;color:#c8d1dc;text-decoration:none;font-size:12.5px}
+#menu a:hover{border-color:var(--red);color:#fff}
+#menu a b{color:#fff;margin-right:6px}
+#menu .close{position:fixed;top:18px;right:26px;color:#9aa6b4;background:none;border:none;font-size:26px;cursor:pointer}
+
+@media print{
+  body{overflow:visible;background:#fff}
+  #viewport{position:static;display:block}
+  #stage{transform:none!important;box-shadow:none;width:1280px;height:auto}
+  .slide{position:relative;opacity:1;visibility:visible;page-break-after:always;height:720px}
+  #hud,#menu,#progress{display:none!important}
+}
+</style>
+</head>
+<body>
+<div id="progress"></div>
+<div id="viewport"><div id="stage">
+
+<!-- Slide 1 -->
+<section class="slide active cover">
+  <p class="kicker">技术复盘 · ASCEND 910 A3 推理优化</p>
+  <h1 class="title big">Qwen3.8-Flash-Next / Qwen4-35B 在 A3 的<br>vllm-ascend 落地与独立引擎探顶</h1>
+  <p class="subtitle" style="margin-top:12px;max-width:1020px">
+    正文（P2–P11）直奔 <b>vllm-ascend 实测战绩、CLI 与代码拆解、Trace 改法、主动否决、框架边界归因与精度边界</b>；<br>
+    独立引擎探顶细节、K1–K20 融合核、会话轨迹与 Skill 沉淀归入附录（P12–P16）。
+  </p>
+  <div class="chips">
+    <div class="chip"><div class="k">Flash 8-Die HTTP Prefill 16k</div><div class="v teal">2.74×</div><div class="s">1,705.6 → 623.0 ms（同 8 die）</div></div>
+    <div class="chip"><div class="k">Flash 8-Die HTTP Decode bs16</div><div class="v teal">+30.0% agg</div><div class="s">TPOT −16.7% · steady +6.1%</div></div>
+    <div class="chip"><div class="k">Flash 16-Die 闭环 PD (C=192)</div><div class="v teal">+37.2% / +31.1%</div><div class="s">16k 2,652 · 128k90 2,590 out/s</div></div>
+    <div class="chip"><div class="k">35B HTTP (2-die → 4-die)</div><div class="v">2.31× / +49.1%</div><div class="s">16k 548.8 ms · steady 1,500（含2×扩卡）</div></div>
+    <div class="chip"><div class="k">落地社区 PR 栈</div><div class="v">7 commits</div><div class="s">C1–C6 纯 Python/Triton · 131/131 单测</div></div>
+  </div>
+  <div class="meta">
+    <div><b>代码分支</b><code>vllm-ascend@perf/qwen4-flash-next-a3-limit</code>（HEAD <code>af5ca677c</code>；Flash Coloc JSON <code>cb2d78b46</code>）</div>
+    <div><b>硬件与软件</b>Atlas 800I A3 16 die（64 GiB/die）· CANN 9.3.0 · <code>vllm</code> 零修改</div>
+    <div><b>数据基线</b><code>vllm-ascend main@d74134525</code> · 全部数据直接采自实机 JSON 与 <code>kernel_details.csv</code>（2026-12-15）</div>
+  </div>
+</section>
+
+<!-- Slide 2 -->
+<section class="slide">
+  <p class="kicker">01 · 执行摘要（前 5 分钟核心决策视图）</p>
+  <h1 class="title">真实 vllm-ascend 战绩、CLI/代码归因与剩余风险边界</h1>
+  <div class="head-rule"></div>
+  <div class="content">
+    <div class="card" style="background:#eefaf6;border-color:#bfe3da;margin-bottom:14px">
+      <h3 style="color:var(--teal)">核心实测结论</h3>
+      <p style="color:#1f3b35;font-size:12.6px;line-height:1.68">
+        <b>Flash（全程同 8 die）</b>：16k HTTP TTFT 中位数 <code>1,705.6 → 623.0 ms</code>（<b>2.74×</b>），<code>bs=16</code> 总吞吐 <code>agg</code> <code>797.4 → 1,036.8 tok/s</code>（<b>+30.0%</b>），稳态 <code>steady</code> <code>1,231.9 → 1,307.3 tok/s</code>（<b>+6.1%</b>），<code>TPOT</code> <code>14.78 → 12.30 ms</code>（<b>−16.7%</b>）；<b>16-Die 闭环 HTTP+Mooncake PD（C=192）</b>下 <code>16k/1k</code> 与 <code>128k90/1k</code> 输出吞吐分别提升 <b>+37.2%</b> 与 <b>+31.1%</b>。<br>
+        <b>35B（官方 2-die → 优化 4-die，含 2× 扩卡）</b>：16k 中位数 <code>1,268.0 → 548.8 ms</code>（<b>2.31×</b>），<code>steady</code> <code>1,006.5 → 1,500.1 tok/s</code>（<b>+49.1%</b>）；同为 4-die <code>TP=4</code> 相对早期 15-commit <code>v2</code> 再降 <b>−12.2%</b>（<code>625.1 → 548.8 ms</code>）、Decode 再提 <b>+10.0%</b>（<code>1,364.0 → 1,500.1</code>）。
+      </p>
+    </div>
+    <div class="grid3">
+      <div class="card" style="border-top:4px solid var(--teal)">
+        <h3>① CLI 调优 vs 代码栈拆解</h3>
+        <ul class="bul">
+          <li>Flash <code>sk=0</code> 下仅改启动参数（<code>4k→16k</code> chunk）即降 <code>1,786.9 → 1,106.6 ms</code>（<b>−38.1%</b>），不能把 CLI 红利算成代码收益</li>
+          <li><b>7-Commit 核心代码收益由 C1–C6（纯 Python/CANN/Triton，零 C++）驱动</b>；相对旧 15-commit <code>sk=1</code> 再降 Prefill <b>−8.4% / −12.2%</b>、Decode <b>+7.0% / +10.0%</b></li>
+          <li>C7（265 行可选 AscendC）在 <code>sk=1</code> Decode 被 bypass、<code>sk=0</code> Prefill Trace 未触发 <code>K3_gl</code>，待补单变量开关 A/B</li>
+        </ul>
+      </div>
+      <div class="card" style="border-top:4px solid var(--amber)">
+        <h3>② 精度验证范围与后续补齐</h3>
+        <ul class="bul">
+          <li><b>vllm-ascend 服务侧</b>：已完成 5 条短提示（各 32 tok）首 token 文本前缀匹配 <b>5/5</b>（完整字符前缀 2/5）与 <b>131/131</b> 官方单测全绿</li>
+          <li><b>待补验收项</b>：35B/Flash 服务侧长上下文精度与业务精度（GSM8K/GPQA/Passkey）待参照 <b>27B Phase 2 流程</b>补齐</li>
+          <li><b>独立引擎侧</b>：长文 <code>48/48</code>，Decode <code>TF Top-1 95.0–95.3%</code>、<code>Top-5 100%</code>，自由生成存在 BF16 漂移（见附录 C）</li>
+        </ul>
+      </div>
+      <div class="card" style="border-top:4px solid var(--blue)">
+        <h3>③ 独立引擎参考上限与边界</h3>
+        <ul class="bul">
+          <li>独立引擎（Flash <code>341.2 ms</code> / 35B <code>343.2 ms</code>）作为<b>硬件物理上限参考</b>单独列示，不与全栈 HTTP+Mooncake 闭环混排</li>
+          <li>剩余差距已用 <code>kernel_details.csv</code> <b>严格互斥三桶并集</b>拆解到“统一 Paged KV / 静态图 GBSA / V1 调度”等框架边界</li>
+          <li>沉淀的 <code>ascend-limit-to-vllm</code> Skill 已在 <b>Qwen3.8-27B</b> 上完成全流程（含 GSM8K/GPQA/128k Passkey）闭环验证</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+  <div class="foot"><span>基线：vllm-ascend main@d74134525 · 收益含启动参数调优与 7-Commit 代码栈</span><span>2 / 16</span></div>
+</section>
+
+<!-- Slide 3 -->
+<section class="slide">
+  <p class="kicker">02 · 实测服务战绩</p>
+  <h1 class="title">vllm-ascend 全栈 HTTP 混部（全口径）与 16-Die 闭环 PD 实测</h1>
+  <div class="head-rule"></div>
+  <div class="content">
+    <div class="grid2" style="margin-bottom:12px">
+      <div>
+        <table class="tbl compact">
+          <tr><th colspan="4">A. HTTP Prefill TTFT 中位数（ms，3 轮中位）</th></tr>
+          <tr><th>模型与硬件配置</th><th class="n">官方基线</th><th class="n">7-Commit 终版</th><th class="c">提速</th></tr>
+          <tr><td><b>Flash（同 8 die）</b> 8k</td><td class="n">1,000.2</td><td class="n"><b style="color:var(--teal)">355.6</b></td><td class="c"><b>2.81×</b></td></tr>
+          <tr class="hl-teal"><td><b>Flash（同 8 die）</b> 16k</td><td class="n">1,705.6</td><td class="n"><b style="color:var(--teal)">623.0</b></td><td class="c"><b>2.74×</b></td></tr>
+          <tr><td><b>Flash（同 8 die）</b> 128k90</td><td class="n">1,681.6</td><td class="n"><b style="color:var(--teal)">674.6</b></td><td class="c"><b>2.49×</b></td></tr>
+          <tr><td><b>35B（2→4 die 扩卡）</b> 8k</td><td class="n">710.5</td><td class="n"><b style="color:var(--teal)">310.2</b></td><td class="c"><b>2.29×</b>*</td></tr>
+          <tr class="hl-teal"><td><b>35B（2→4 die 扩卡）</b> 16k</td><td class="n">1,268.0</td><td class="n"><b style="color:var(--teal)">548.8</b></td><td class="c"><b>2.31×</b>*</td></tr>
+          <tr><td><b>35B（2→4 die 扩卡）</b> 128k90</td><td class="n">1,299.4</td><td class="n"><b style="color:var(--teal)">532.0</b></td><td class="c"><b>2.44×</b>*</td></tr>
+        </table>
+      </div>
+      <div>
+        <table class="tbl compact">
+          <tr><th colspan="5">B. HTTP Decode bs=16 全口径同指标对照（MTP=3，3 轮均值）</th></tr>
+          <tr><th>指标（同口径对比）</th><th class="n">Flash (同 8 die)</th><th class="c">变化</th><th class="n">35B (2→4 die*)</th><th class="c">变化</th></tr>
+          <tr class="hl-teal"><td><code>aggregate_output</code></td><td class="n">797.4 → <b>1,036.8</b></td><td class="c"><b>+30.0%</b></td><td class="n">738.5 → <b>1,102.6</b></td><td class="c"><b>+49.3%</b></td></tr>
+          <tr><td><code>pure_decode</code></td><td class="n">854.7 → <b>1,081.9</b></td><td class="c"><b>+26.6%</b></td><td class="n">757.6 → <b>1,141.1</b></td><td class="c"><b>+50.6%</b></td></tr>
+          <tr><td><code>bs_x_per_req</code></td><td class="n">1,083.3 → <b>1,300.5</b></td><td class="c"><b>+20.0%</b></td><td class="n">946.5 → <b>1,489.4</b></td><td class="c"><b>+57.4%</b></td></tr>
+          <tr><td><code>steady_state_bs16</code></td><td class="n">1,231.9 → <b>1,307.3</b></td><td class="c"><b>+6.1%</b></td><td class="n">1,006.5 → <b>1,500.1</b></td><td class="c"><b>+49.1%</b></td></tr>
+          <tr class="hl-teal"><td><code>per_req_tpot</code></td><td class="n">14.78 → <b>12.30 ms</b></td><td class="c"><b>−16.7%</b></td><td class="n">16.91 → <b>10.76 ms</b></td><td class="c"><b>−36.4%</b></td></tr>
+          <tr><td><code>mtp_tok_per_step</code></td><td class="n">2.732 → 2.757</td><td class="c">—</td><td class="n">2.596 → 2.773</td><td class="c">—</td></tr>
+        </table>
+      </div>
+    </div>
+    <table class="tbl compact">
+      <tr><th colspan="7">C. Flash 16-Die 真实闭环 HTTP + Mooncake PD 分离实测（官方 <code>8P TP2×PP4 + 8D</code> → 终版 <code>4×2P + 8D</code>，全 16 卡零 HBM CPU PLE）</th></tr>
+      <tr><th>并发场景</th><th class="n">官方输入 / 输出 (tok/s)</th><th class="n">终版输入 / 输出 (tok/s)</th><th class="c">输出提升</th><th class="n">TTFT 变化</th><th class="n">Mean / P90 TPOT</th><th>备注</th></tr>
+      <tr class="hl-teal"><td><b>16k / 1k · C=192</b></td><td class="n">30,938 / 1,933.6</td><td class="n"><b style="color:var(--teal)">42,434 / 2,652.1</b></td><td class="c"><b style="color:var(--teal)">+37.2%</b></td><td class="n">45.5 → <b>29.8 s</b></td><td class="n">17.50 / 19.68 ms</td><td>超官方 C=256 极限 +33.3%；官方 p90 为 16.02 ms</td></tr>
+      <tr class="hl-teal"><td><b>128k90 / 1k · C=192</b></td><td class="n">252,864 / 1,975.5</td><td class="n"><b style="color:var(--teal)">331,545 / 2,590.2</b></td><td class="c"><b style="color:var(--teal)">+31.1%</b></td><td class="n">45.4 → <b>32.7 s</b></td><td class="n">13.25 / 16.28 ms</td><td>未命中输入 23,706 → 31,082；官方 p90 15.09 ms</td></tr>
+      <tr><td><b>PD Direct 2P / Decode bs=16</b></td><td class="n">8P 1,257 / 1,658 ms · agg 973.8</td><td class="n"><b>2P 1,175.5 / 1,160.5 ms</b> · agg 1,036.7</td><td class="c"><b>+6.5%</b> (峰+12.1%)</td><td class="n">2 卡反超官方 8 卡</td><td class="n">TPOT 12.22→<b>11.93 ms</b></td><td>128k90 Dsat C=128 (4k out) 端到端 +15.5%</td></tr>
+    </table>
+    <p class="tiny" style="margin-top:6px">* 注：35B 官方基线为 2-die TP=2 中位数（<code>710.5 / 1,268.0 / 1,299.4 ms</code>），优化版为 4-die TP=4（含 2× 扩卡；同 4-die 较 15-commit v2 降 12.2% / 提 10.0%）。Flash Coloc JSON 实测 rev 为 <code>cb2d78b46</code>（与 HEAD <code>af5ca677c</code> 仅差 <code>mmrs.py</code> 1 行 CPU 单测守卫）；PD 与 35B 实跑于 <code>af5ca677c</code>。</p>
+  </div>
+  <div class="foot"><span>数据源：final_reorg_c7_{flash_tp8,35b_tp4}_sk1.json · pd_final_reorg_c7_pd_4x2p_8d/</span><span>3 / 16</span></div>
+</section>
+
+<!-- Slide 4 -->
+<section class="slide">
+  <p class="kicker">03 · 社区 PR 栈设计</p>
+  <h1 class="title">7 个原子 Commit：核心收益由 C1–C6 纯 Python/CANN/Triton 驱动</h1>
+  <div class="head-rule"></div>
+  <div class="content">
+    <table class="tbl compact">
+      <tr><th style="width:34px">序</th><th style="width:84px">Commit</th><th>优化点与技术原理</th><th style="width:185px">Flash（TP=8 / PD）实测</th><th style="width:155px">35B（TP=4）实测</th><th style="width:62px">层级</th></tr>
+      <tr><td><b>C1</b></td><td class="mono">251bdc61c</td>
+        <td>GDN/PLE <b>无损内部 prefill checkpoint</b> + <code>disable_recompute</code> + QSA 环形缓冲对齐 + <code>Chunk*</code> static-kernel 黑名单</td>
+        <td>Prefill <b>−26~−34%</b><br>无损 128k90 缓存 · 解锁 sk=1</td><td>Prefill <b>−22~−36%</b><br>解锁 sk=1</td><td><span class="pill ok">P0</span></td></tr>
+      <tr><td><b>C2</b></td><td class="mono">2f88b7497</td>
+        <td>A3 Prefill 在 <b>EP≤top_k</b> 时改选 ALLGATHER + W4A8 <b>Pre-AG INT8 量化</b>；静态 EPLB 保持连续 3D，全量 OOD 安全 <code>active_num</code></td>
+        <td>消除 <b>88.5 ms</b> <code>hcom_alltoallv_</code><br>16-Die PD +12~16%</td><td>消除 <b>68.4 ms</b><br>16k −76 ms</td><td><span class="pill ok">P0</span></td></tr>
+      <tr><td><b>C3</b></td><td class="mono">46915dd9b</td>
+        <td><b>Persistent CPU UVA PLE</b> 查表 + Layer 0→2 异步预取 + 持久化分块 <code>_ple_conv</code>（相对 On-HBM 方案免占 HBM）</td>
+        <td>相对 On-HBM 省 <b>53.7 GiB</b>；<br><code>_ple_conv</code> 8.87→<b>2.56 ms</b></td><td>省 <b>85.83 GiB</b> (92.16 GB)；<br>118k −31.3%</td><td><span class="pill ok">P0</span></td></tr>
+      <tr><td><b>C4</b></td><td class="mono">4404b9bc5</td>
+        <td><b>Zig-Zag TP 分片 LightningIndexerV2</b>（单请求 Prefill）：首尾配对均衡因果计算，逐位等价</td>
+        <td>LI-v2 <b>7.34×</b>；16k −8.5%、128k90 −14.4%</td><td>LI-v2 <b>~4×</b>；118k −583 ms</td><td><span class="pill ok">P0</span></td></tr>
+      <tr><td><b>C5</b></td><td class="mono">aa32a0a0c</td>
+        <td><b>Persistent 2D-tiled Triton</b>：QSA RMSNorm+MRoPE、split-QKV MRoPE、QSA/GBSA 准备、HC 4-stream combine</td>
+        <td><code>qsa_rmsnorm</code> <b>4.62×</b><br>Prefill −55 ms · 65/65 单测</td><td><b>4.55×</b><br>Prefill −65 ms</td><td><span class="pill ok">P0</span></td></tr>
+      <tr><td><b>C6</b></td><td class="mono">99c73d8df</td>
+        <td>消除 MTP hidden buffer <b>3× 大拷贝 TensorMove</b>（Dynamo-opaque 写入）；SP MMRS 改 Dynamo-opaque + <code>min_k=1024</code></td>
+        <td>−1.56 ms/step（残留 0.04 ms）<br>Decode <b>+7%</b> · 59/59 单测</td><td>−1.30 ms/step<br>Decode <b>+9%</b></td><td><span class="pill ok">P0</span></td></tr>
+      <tr><td><b>C7</b></td><td class="mono">af5ca677c</td>
+        <td><b>可选独立 AscendC</b> 融合 SwiGLU+DynamicQuant（<code>K3</code> / <code>K3_gl</code>，265 行零外部依赖，带 PyTorch fallback 与 killswitch）</td>
+        <td>微基准 N=640 <b>8.71×</b>；<code>sk=1</code> Decode bypass，待补端到端 A/B</td><td>微基准 N=512 <b>8.57×</b>；<br>待补端到端 A/B</td><td><span class="pill mid">P1</span></td></tr>
+    </table>
+    <div class="grid3" style="margin-top:11px">
+      <div class="card" style="padding:9px 13px"><span class="num small teal">21 个 .py / 0 C++</span><span class="lbl">C1–C6 零 C++ 编译依赖；相对旧 15-commit（6,830 行）精简 64% 至 +2,427/−329 行</span></div>
+      <div class="card" style="padding:9px 13px"><span class="num small">131 / 131 单测</span><span class="lbl">官方单测全绿；双模型 5 条短提示首 token 文本前缀匹配 5/5（长文/业务精度待补）</span></div>
+      <div class="card" style="padding:9px 13px"><span class="num small" style="color:var(--amber)">CLI 与代码分层</span><span class="lbl"><code>reorg_c7_sk0</code> Prefill Trace 实跑为 <code>GroupedMatmulSwigluQuantV2</code>；CLI 调优与代码栈增量分开核算</span></div>
+    </div>
+  </div>
+  <div class="foot"><span>分支 perf/qwen4-flash-next-a3-limit（相对 main@d74134525）· 官方脚本原已开启 CPU PLE offload，C3 保持 0 HBM 占用同时消除瓶颈</span><span>4 / 16</span></div>
+</section>
+
+<!-- Slide 5 -->
+<section class="slide">
+  <p class="kicker">04 · 代表性 Trace 驱动案例</p>
+  <h1 class="title">为什么必须先看 <code>kernel_details.csv</code>：两笔 &lt;100 行 Python 拿回最大框架红利</h1>
+  <div class="head-rule"></div>
+  <div class="content">
+    <div class="grid2">
+      <div class="card" style="border-top:4px solid var(--red)">
+        <h3>案例 1（Prefill · C2）：53 行 Python 砍掉 88.5 ms <code>hcom_alltoallv_</code></h3>
+        <div class="wf" style="margin:10px 0">
+          <div class="w"><span class="wname">旧 15-Commit（ALLTOALL）</span><span class="wtrack"><span class="wfill red" style="width:100%"></span></span><span class="wval">709.2 ms</span></div>
+          <div class="w"><span class="wname">└ 其中 <code>hcom_alltoallv_</code></span><span class="wtrack"><span class="wfill" style="width:12.5%"></span></span><span class="wval">88.5 ms</span></div>
+          <div class="w"><span class="wname">重整 7-Commit（ALLGATHER）</span><span class="wtrack"><span class="wfill teal" style="width:87.5%"></span></span><span class="wval">620.9 ms</span></div>
+          <div class="w"><span class="wname">└ 其中 <code>hcom_alltoallv_</code></span><span class="wtrack"><span class="wfill teal" style="width:0.5%"></span></span><span class="wval">0.0 ms</span></div>
+        </div>
+        <ul class="bul">
+          <li><b>Trace 抓出的根因</b>：<code>_select_fused_or_capacity_moe_comm_method</code> 在 A3 上无条件选 <code>ALLTOALL</code>，当 <code>EP ≤ top_k</code>（Flash <code>EP=8≤10</code>、35B <code>EP=4≤8</code>）时发包量比 <code>ALLGATHER</code> 大近 10 倍，且绕过了 W4A8 Pre-AG INT8 量化。</li>
+          <li><b>改法</b>：仅改 <code>ascend_forward_context.py</code> 等 4 个文件（+53/−5 行）按 <code>EP ≤ top_k</code> 选 <code>ALLGATHER + Pre-AG INT8</code>，同时保持 100% OOD 安全全量 <code>active_num = T×K</code>。</li>
+          <li><b>效果</b>：Flash 16k <code>−88.4 ms</code>、35B 16k <code>−68.4 ms</code>，16-Die PD 吞吐直涨 <b>+12~16%</b>，且惠及所有 A3 W4A8 MoE 模型。</li>
+        </ul>
+      </div>
+      <div class="card" style="border-top:4px solid var(--blue)">
+        <h3>案例 2（Decode · C6）：消除 3×335 MB <code>TensorMove</code> 隐形拷贝</h3>
+        <div class="wf" style="margin:10px 0">
+          <div class="w"><span class="wname">旧 15-Commit Decode（sk=0）</span><span class="wtrack"><span class="wfill red" style="width:100%"></span></span><span class="wval">42.21 ms</span></div>
+          <div class="w"><span class="wname">└ <code>TensorMove</code> 拷贝/步</span><span class="wtrack"><span class="wfill" style="width:3.8%"></span></span><span class="wval">1.62 ms</span></div>
+          <div class="w"><span class="wname">重整 7-Commit Decode（sk=0）</span><span class="wtrack"><span class="wfill teal" style="width:95.3%"></span></span><span class="wval">40.21 ms</span></div>
+          <div class="w"><span class="wname">└ <code>TensorMove</code> 残留小拷贝</span><span class="wtrack"><span class="wfill teal" style="width:0.2%"></span></span><span class="wval">0.04 ms</span></div>
+        </div>
+        <ul class="bul">
+          <li><b>Trace 抓出的根因</b>：Decode ACLGraph 下开启 <code>enable_auto_functionalized_v2=False</code> 时，<code>_mtp_hidden_buffer[:T].copy_(multi_hidden)</code> 被 TorchDynamo 自动函数化展开成每步 <b>3 次 335 MB 全缓冲克隆</b>（<code>[16384, 10240]</code>），白白吞掉 <code>1.56 ms/step</code>（35B 为 <code>1.30 ms/step</code>）。</li>
+          <li><b>改法</b>：把切片写入封装为 Dynamo-opaque 自定义算子 <code>vllm::ascend_qwen4_store_mtp_hidden</code>，同时修复 <code>MMRS</code> 在 dummy warmup 时被 Dynamo 静态特化为 fallback 的隐蔽 Bug。</li>
+          <li><b>效果</b>：3 次大拷贝归零（仅留 <code>0.04 ms/step</code> 其他小拷贝），Flash Decode <b>+7%</b>、35B Decode <b>+9%</b>，59/59 <code>test_mmrs.py</code> 全绿。</li>
+        </ul>
+      </div>
+    </div>
+    <div class="card" style="margin-top:12px;background:#fdf8ee;border-color:#ecd8b4">
+      <p style="color:#5c4110"><b>方法论启示：</b>框架内最大的性能黑洞往往不是算子本身慢，而是通信策略误选、TorchDynamo 自动函数化或 warmup 静态特化。先采 <code>vllm-ascend</code> 硬件 Trace 与独立引擎做 <code>trace_delta</code>，远比盲目移植 C++ 核 ROI 更高。</p>
+    </div>
+  </div>
+  <div class="foot"><span>数据源：vllm_flash_tp8_{c15,reorg_c7}_sk0_{prefill_16k,decode_bs16}_trace_summary.json</span><span>5 / 16</span></div>
+</section>
+
+<!-- Slide 6 -->
+<section class="slide">
+  <p class="kicker">05 · 主动否决与工程取舍</p>
+  <h1 class="title">克制比堆核更重要：哪些独立引擎优化没有合入 vllm-ascend，为什么</h1>
+  <div class="head-rule"></div>
+  <div class="content">
+    <table class="tbl compact">
+      <tr><th style="width:185px">未落地项</th><th>实测 A/B 证据</th><th style="width:110px">原因分类</th><th style="width:310px">工程决策</th></tr>
+      <tr><td><b>K14 V2 CATLASS</b><br>Cube+AIV MIX HC</td>
+        <td>35B Decode <code>−0.93 ms/step</code>，但 Flash 因冷 L2 权重 <code>13.4 MB×96</code> 退化 <b>+1.6 ms/step</b>；引入外部 CATLASS 头文件与 0.8–1.3 GiB 冗余 NZ 权重</td>
+        <td><span class="pill no">双模型负收益</span></td>
+        <td>主动移出社区分支；改用 C5 纯 Triton HC combine</td></tr>
+      <tr><td><b>混部 bs=16 开 MTP=5</b></td>
+        <td><code>wave2b_mtp5_flash_tp8_sk0.json</code> 精度失败（<b>4/5</b>，Prompt 3 首字不匹配），且稳态 <code>1,177.4 @ 13.62 ms</code> 略慢于 MTP=3 的 <code>1,182.6 @ 13.61 ms</code></td>
+        <td><span class="pill no">精度+无收益</span></td>
+        <td>维持 MTP=3（<code>2.76 tok/step</code>）</td></tr>
+      <tr><td><b>静态 <code>active_num</code> 截断</b></td>
+        <td>启发式 <code>cap_mult</code> 在 OOD 路由偏斜下触发 AICore <code>507015</code> 越界风险；恢复全量 <code>T×K</code> 配合 C2 后反而更稳更快</td>
+        <td><span class="pill no">OOD 风险</span></td>
+        <td>彻底移除，坚守 100% OOD 安全</td></tr>
+      <tr><td><b>QSA Q-AllToAll 重排</b></td>
+        <td>12 层双向 AllToAll 与 4D 搬运开销远超 <code>nq</code> 翻倍收益：Flash 16k <b>+103 ms</b>、35B 16k <b>+181 ms</b></td>
+        <td><span class="pill no">实测证伪</span></td>
+        <td>否决，保留统一 TP KV 头布局</td></tr>
+      <tr><td><b>K6 AscendC 换 CANN</b></td>
+        <td>16k 微基准仅快 <code>1.15×</code>（<code>988.7 vs 1,135.8 µs</code>，总计 &lt;2 ms）；CANN <code>qsa_union_inputs</code> 原生支持 Packed Prefill</td>
+        <td><span class="pill no">ROI 极薄</span></td>
+        <td>保留 CANN 现成算子</td></tr>
+      <tr><td><b>Hybrid TP×CP Prefill</b></td>
+        <td>独立引擎 128k 靠 CP 把 LI/GBSA 算量 ÷4，但 vLLM Paged Prefix Cache 要求 Prefill/Decode 共享统一 KV 头布局</td>
+        <td><span class="pill mid">框架边界</span></td>
+        <td>不破坏 KV Cache 底座，列为已知边界</td></tr>
+      <tr><td><b>Decode DP×TP / Dense FIA</b></td>
+        <td>混部 TP=8 兼顾 Prefill 低 TTFT（切 PD 分离 8D 即可解锁 DP4×TP2）；<code>FULL_DECODE_ONLY</code> 静态图无法图内按长度切 Dense FIA</td>
+        <td><span class="pill mid">框架边界</span></td>
+        <td>通过 PD 部署形态解决，不硬改静态图</td></tr>
+      <tr><td><b>K13 GDN Super / 调度器</b></td>
+        <td>框架侧 GDN 差仅 <code>0.36 ms/step</code>；V1 调度步间间隙靠 <code>static_kernel=1</code> 缓解</td>
+        <td><span class="pill mid">低 ROI/固有</span></td>
+        <td>不引入重度定制 C++ 与调度器侵入</td></tr>
+    </table>
+  </div>
+  <div class="foot"><span>数据源：VLLM_INTEGRATION_REPORT.md §4 · wave2b_{k14_active,mtp5}_*.json · opt16_qsa_qa2a_*.json</span><span>6 / 16</span></div>
+</section>
+
+<!-- Slide 7 -->
+<section class="slide">
+  <p class="kicker">06 · 硬件 Profiler 差距拆解</p>
+  <h1 class="title">vllm-ascend vs 独立引擎：严格互斥三桶区间并集 + 主要算子观察项</h1>
+  <div class="head-rule"></div>
+  <div class="content">
+    <div class="grid2">
+      <div>
+        <div class="card">
+          <h3>Prefill 16k 严格互斥三桶并集差值（<code>Δwall = Δbusy + Δexp_hcom + Δidle</code>）</h3>
+          <table class="tbl compact" style="margin-top:6px">
+            <tr><th>模型（vLLM sk=0 − 独立引擎）</th><th class="n">Δwall</th><th class="n">Δbusy</th><th class="n">Δexposed_hcom</th><th class="n">Δidle</th></tr>
+            <tr class="hl"><td><b>Flash 16k（含 AI_CPU 通信归类）</b></td><td class="n"><b>+271.7 ms</b></td><td class="n">+192.5 ms</td><td class="n">+56.8 ms</td><td class="n">+22.4 ms</td></tr>
+            <tr><td class="tiny">└ 仅统计 HCCL 核参考口径</td><td class="n tiny">+271.7</td><td class="n tiny">+187.3</td><td class="n tiny">+61.9</td><td class="n tiny">+22.4</td></tr>
+            <tr class="hl"><td><b>35B 16k（含 AI_CPU 通信归类）</b></td><td class="n"><b>+208.5 ms</b></td><td class="n">+180.8 ms</td><td class="n">+15.8 ms</td><td class="n">+12.0 ms</td></tr>
+            <tr><td class="tiny">└ 仅统计 HCCL 核参考口径</td><td class="n tiny">+208.5</td><td class="n tiny">+177.7</td><td class="n tiny">+18.9</td><td class="n tiny">+12.0</td></tr>
+          </table>
+          <p class="tiny" style="margin-top:6px">说明：新版 <code>analyze_trace.py</code> 将 <code>allgatherAicpuKernel</code> / <code>reduce_scatterAicpuKernel</code> 正确归入 <code>hcom</code>（Flash 暴露通信 <code>115.93 − 59.14 = 56.79 ms</code>，35B <code>65.49 − 49.71 = 15.77 ms</code>）；三桶严格互斥相加等于 Δwall。</p>
+        </div>
+        <div class="card" style="margin-top:10px">
+          <h3>Prefill 16k 主要算子观察项（非互斥，仅作热点定位）</h3>
+          <ul class="bul" style="font-size:11.5px">
+            <li><b>Flash GBSA 原始 CSV 差值 +77.01 ms</b>：vLLM <code>85.61 ms</code>（13 次含 1 层 MTP，统一 TP=8 <code>nq=3</code>）vs 独立 <code>8.60 ms</code>（12 次，Hybrid <code>TP2×CP4 nq=8</code>）——已含 MTP 层增量，不重复计费</li>
+            <li><b>35B GBSA 非混合并行</b>：vLLM <code>88.3 ms</code> vs 独立 <code>19.3 ms</code>（<code>+69.0 ms</code>）</li>
+            <li><b>通用 Packed Prefill + 全量 OOD MoE + MTP/Checkpoint</b>：<code>QsaUnionInputs</code> / <code>Transpose</code> / <code>active_num=T×K</code> 与 72-call 前缀对齐切分构成剩余 <code>Δbusy</code> 主体</li>
+          </ul>
+        </div>
+      </div>
+      <div>
+        <div class="card">
+          <h3>Decode bs=16 单步差距（<code>sk=0</code> 实测 CSV 精确对账）</h3>
+          <table class="tbl compact" style="margin-top:6px">
+            <tr><th>Trace 指标（每步归一化）</th><th class="n">Flash (13 步)</th><th class="n">35B (14 步)</th></tr>
+            <tr><td>vLLM <code>reorg_c7_sk0</code> 每步实测</td><td class="n">40.21 ms <span class="tiny">(522.76/13)</span></td><td class="n">35.64 ms <span class="tiny">(499.00/14)</span></td></tr>
+            <tr><td>独立引擎（D14 / D7f）每步实测</td><td class="n">29.06 ms</td><td class="n">20.43 ms</td></tr>
+            <tr class="hl"><td><b>真实 <code>sk=0</code> 总单步差距</b></td><td class="n"><b>+11.15 ms/step</b></td><td class="n"><b>+15.22 ms/step</b></td></tr>
+            <tr><td>主要观察项：混部 SP+MC2 通信</td><td class="n">+6.05 ms</td><td class="n">+4.48 ms</td></tr>
+            <tr><td>主要观察项：静态图 GBSA+LI vs Dense FIA</td><td class="n">+2.55 ms</td><td class="n">+2.44 ms</td></tr>
+            <tr><td>主要观察项：V1 调度与步间 idle 间隙</td><td class="n">+2.40 ms</td><td class="n">+2.57 ms</td></tr>
+            <tr><td>35B 其余 <code>sk=0</code> 动态算子/GMM 开销*</td><td class="n">—</td><td class="n">~5.73 ms</td></tr>
+            <tr><td>MTP 深度差异（vLLM 3 vs 独立 5）</td><td class="n">1.17× 乘数</td><td class="n">同为 MTP=3</td></tr>
+          </table>
+          <p class="tiny" style="margin-top:6px">* 开启 <code>static_kernel=1</code> 后，按 <code>TPOT × tok/step</code> 估算单步代理值降至 Flash <code>~33.92 ms</code>、35B <code>~29.85 ms</code>（动态算子/GMM 开销被静态核显著吸收；注：当前未留存 <code>reorg_c7_sk1</code> Decode CSV，故以代理值标注）。</p>
+        </div>
+        <div class="card" style="margin-top:10px;background:#fdf8ee;border-color:#ecd8b4">
+          <h3 style="color:var(--amber)">核心结论</h3>
+          <p>剩余差距中，<b>统一 KV 布局（GBSA）、混部通信拓扑（SP+MC2）、全长静态图与 V1 通用调度</b>占主体；通过互斥三桶区间并集与主要算子观察项，清晰划出通用框架与专用引擎的边界。</p>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="foot"><span>数据源：{flash,35b}/profiles/vllm_ascend/vllm_*_reorg_c7_sk0_*_kernel_details.csv 与独立引擎 Trace</span><span>7 / 16</span></div>
+</section>
+
+<!-- Slide 8 -->
+<section class="slide">
+  <p class="kicker">07 · 优化演进曲线（35B）</p>
+  <h1 class="title">Qwen4-35B-A3B Prefill 16k：独立引擎探顶与 vllm-ascend 回灌轨迹</h1>
+  <div class="head-rule"></div>
+  <div class="content">
+    <div class="chart-wrap"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1168 520" width="100%" height="100%" style="display:block;font-family:'Microsoft YaHei','PingFang SC','Source Han Sans SC',sans-serif;background:#fff">
+<text x="8" y="24" font-size="20" font-weight="700" fill="#1b1f24">Qwen4-35B-A3B · Prefill 16k 演进曲线（官方 2-die TP=2 → 优化 4-die TP=4，含 2× 扩卡）</text>
+<text x="8" y="47" font-size="12.5" fill="#5b6570">官方 2-die 中位数 1,268.0 ms (100%) → 4-die 独立引擎 V9 343.2 ms (27.1%, 3.69×) → 4-die vllm-ascend 7-Commit 548.8 ms (43.3%, 2.31×；同 4-die 较 15-commit v2 625.1 ms 再降 −12.2%)</text>
+<rect x="58" y="68" width="1088" height="304" fill="#f8fafc" stroke="#e3e7ec" stroke-width="1"/>
+<line x1="58" y1="356.3" x2="1146" y2="356.3" stroke="#e9eef4" stroke-width="1"/>
+<text x="50" y="360.3" text-anchor="end" font-size="10.5" fill="#7c8794">20%</text>
+<line x1="58" y1="325.0" x2="1146" y2="325.0" stroke="#e9eef4" stroke-width="1"/>
+<text x="50" y="329.0" text-anchor="end" font-size="10.5" fill="#7c8794">30%</text>
+<line x1="58" y1="293.6" x2="1146" y2="293.6" stroke="#e9eef4" stroke-width="1"/>
+<text x="50" y="297.6" text-anchor="end" font-size="10.5" fill="#7c8794">40%</text>
+<line x1="58" y1="262.3" x2="1146" y2="262.3" stroke="#e9eef4" stroke-width="1"/>
+<text x="50" y="266.3" text-anchor="end" font-size="10.5" fill="#7c8794">50%</text>
+<line x1="58" y1="231.0" x2="1146" y2="231.0" stroke="#e9eef4" stroke-width="1"/>
+<text x="50" y="235.0" text-anchor="end" font-size="10.5" fill="#7c8794">60%</text>
+<line x1="58" y1="199.6" x2="1146" y2="199.6" stroke="#e9eef4" stroke-width="1"/>
+<text x="50" y="203.6" text-anchor="end" font-size="10.5" fill="#7c8794">70%</text>
+<line x1="58" y1="168.3" x2="1146" y2="168.3" stroke="#e9eef4" stroke-width="1"/>
+<text x="50" y="172.3" text-anchor="end" font-size="10.5" fill="#7c8794">80%</text>
+<line x1="58" y1="136.9" x2="1146" y2="136.9" stroke="#e9eef4" stroke-width="1"/>
+<text x="50" y="140.9" text-anchor="end" font-size="10.5" fill="#7c8794">90%</text>
+<line x1="58" y1="105.6" x2="1146" y2="105.6" stroke="#9aa6b4" stroke-width="1.2" stroke-dasharray="6,4"/>
+<text x="1140" y="100.6" text-anchor="end" font-size="11" fill="#5b6570">100% 官方基线中位数</text>
+<text x="50" y="109.6" text-anchor="end" font-size="10.5" fill="#7c8794">100%</text>
+<line x1="58" y1="74.3" x2="1146" y2="74.3" stroke="#e9eef4" stroke-width="1"/>
+<text x="50" y="78.3" text-anchor="end" font-size="10.5" fill="#7c8794">110%</text>
+<line x1="58" y1="334.1" x2="1146" y2="334.1" stroke="#c8102e" stroke-width="1.3" stroke-dasharray="6,4"/>
+<path d="M80.0,105.6 L129.7,250.4 L179.4,310.6 L278.9,319.0 L328.6,321.9 L378.3,325.6 L925.1,322.5 L974.9,328.8 L1024.6,334.1" fill="none" stroke="#1f5fbf" stroke-width="2.2"/>
+<path d="M477.7,105.6 L527.4,192.1 L577.1,243.2 L626.9,240.1 L676.6,247.6 L726.3,256.0 L776.0,260.4 L875.4,264.5 L1074.3,283.9 L1124.0,283.3" fill="none" stroke="#0f7f6c" stroke-width="2.2" stroke-dasharray="7,5"/>
+<circle cx="80.0" cy="105.6" r="4.5" fill="#4b5563" stroke="#fff" stroke-width="1.4"/>
+<circle cx="129.7" cy="250.4" r="4.5" fill="#1f5fbf" stroke="#fff" stroke-width="1.4"/>
+<text x="129.7" y="266.4" text-anchor="middle" font-size="10.5" font-weight="700" fill="#1f5fbf">53.8%</text>
+<circle cx="179.4" cy="310.6" r="4.5" fill="#1f5fbf" stroke="#fff" stroke-width="1.4"/>
+<text x="179.4" y="300.6" text-anchor="middle" font-size="10.5" font-weight="700" fill="#1f5fbf">34.6%</text>
+<circle cx="278.9" cy="319.0" r="4.5" fill="#1f5fbf" stroke="#fff" stroke-width="1.4"/>
+<text x="278.9" y="309.0" text-anchor="middle" font-size="10.5" font-weight="700" fill="#1f5fbf">31.9%</text>
+<circle cx="328.6" cy="321.9" r="4.5" fill="#1f5fbf" stroke="#fff" stroke-width="1.4"/>
+<text x="328.6" y="311.9" text-anchor="middle" font-size="10.5" font-weight="700" fill="#1f5fbf">31.0%</text>
+<circle cx="378.3" cy="325.6" r="4.5" fill="#1f5fbf" stroke="#fff" stroke-width="1.4"/>
+<text x="378.3" y="315.6" text-anchor="middle" font-size="10.5" font-weight="700" fill="#1f5fbf">29.8%</text>
+<circle cx="925.1" cy="322.5" r="4.5" fill="#1f5fbf" stroke="#fff" stroke-width="1.4"/>
+<text x="925.1" y="312.5" text-anchor="middle" font-size="10.5" font-weight="700" fill="#1f5fbf">30.8%</text>
+<circle cx="974.9" cy="328.8" r="4.5" fill="#1f5fbf" stroke="#fff" stroke-width="1.4"/>
+<text x="974.9" y="318.8" text-anchor="middle" font-size="10.5" font-weight="700" fill="#1f5fbf">28.8%</text>
+<circle cx="1024.6" cy="334.1" r="4.5" fill="#1f5fbf" stroke="#fff" stroke-width="1.4"/>
+<text x="1024.6" y="324.1" text-anchor="middle" font-size="10.5" font-weight="700" fill="#1f5fbf">27.1%</text>
+<circle cx="477.7" cy="105.6" r="4.5" fill="#4b5563" stroke="#fff" stroke-width="1.4"/>
+<circle cx="527.4" cy="192.1" r="4.5" fill="#0f7f6c" stroke="#fff" stroke-width="1.4"/>
+<text x="527.4" y="182.1" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0f7f6c">72.4%</text>
+<circle cx="577.1" cy="243.2" r="4.5" fill="#0f7f6c" stroke="#fff" stroke-width="1.4"/>
+<text x="577.1" y="259.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0f7f6c">56.1%</text>
+<circle cx="626.9" cy="240.1" r="4.5" fill="#0f7f6c" stroke="#fff" stroke-width="1.4"/>
+<text x="626.9" y="230.1" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0f7f6c">57.1%</text>
+<circle cx="676.6" cy="247.6" r="4.5" fill="#0f7f6c" stroke="#fff" stroke-width="1.4"/>
+<text x="676.6" y="263.6" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0f7f6c">54.7%</text>
+<circle cx="726.3" cy="256.0" r="4.5" fill="#0f7f6c" stroke="#fff" stroke-width="1.4"/>
+<text x="726.3" y="272.0" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0f7f6c">52.0%</text>
+<circle cx="776.0" cy="260.4" r="4.5" fill="#0f7f6c" stroke="#fff" stroke-width="1.4"/>
+<text x="776.0" y="276.4" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0f7f6c">50.6%</text>
+<circle cx="875.4" cy="264.5" r="4.5" fill="#0f7f6c" stroke="#fff" stroke-width="1.4"/>
+<text x="875.4" y="280.5" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0f7f6c">49.3%</text>
+<circle cx="1074.3" cy="283.9" r="4.5" fill="#0f7f6c" stroke="#fff" stroke-width="1.4"/>
+<text x="1074.3" y="299.9" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0f7f6c">43.1%</text>
+<circle cx="1124.0" cy="283.3" r="4.5" fill="#0f7f6c" stroke="#fff" stroke-width="1.4"/>
+<text x="1124.0" y="273.3" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0f7f6c">43.3%</text>
+<circle cx="229.1" cy="220.6" r="4.5" fill="#d97706" stroke="#fff" stroke-width="1.4"/>
+<text x="229.1" y="210.6" text-anchor="middle" font-size="10.5" font-weight="700" fill="#b45309">63.3%</text>
+<circle cx="428.0" cy="328.1" r="4.5" fill="#d97706" stroke="#fff" stroke-width="1.4"/>
+<text x="428.0" y="318.1" text-anchor="middle" font-size="10.5" font-weight="700" fill="#b45309">29.0%</text>
+<circle cx="825.7" cy="215.6" r="4.5" fill="#d97706" stroke="#fff" stroke-width="1.4"/>
+<text x="825.7" y="205.6" text-anchor="middle" font-size="10.5" font-weight="700" fill="#b45309">64.9%</text>
+<text x="80.0" y="382.0" text-anchor="end" font-size="10" fill="#4b5563" transform="rotate(-38 80.0 382.0)">11 16:51 官方基线(2-die)</text>
+<text x="129.7" y="382.0" text-anchor="end" font-size="10" fill="#1f5fbf" transform="rotate(-38 129.7 382.0)">11 17:57 V2 TP2</text>
+<text x="179.4" y="382.0" text-anchor="end" font-size="10" fill="#1f5fbf" transform="rotate(-38 179.4 382.0)">11 18:00 V2 TP4</text>
+<text x="229.1" y="382.0" text-anchor="end" font-size="10" fill="#b45309" transform="rotate(-38 229.1 382.0)">11 18:04 NoSP 否决</text>
+<text x="278.9" y="382.0" text-anchor="end" font-size="10" fill="#1f5fbf" transform="rotate(-38 278.9 382.0)">11 23:41 V4 TBO</text>
+<text x="328.6" y="382.0" text-anchor="end" font-size="10" fill="#1f5fbf" transform="rotate(-38 328.6 382.0)">12 01:15 V5</text>
+<text x="378.3" y="382.0" text-anchor="end" font-size="10" fill="#1f5fbf" transform="rotate(-38 378.3 382.0)">12 07:45 V6</text>
+<text x="428.0" y="382.0" text-anchor="end" font-size="10" fill="#b45309" transform="rotate(-38 428.0 382.0)">12 12:22 compact 否决</text>
+<text x="477.7" y="382.0" text-anchor="end" font-size="10" fill="#4b5563" transform="rotate(-38 477.7 382.0)">12 23:36 官方基线 vLLM起点</text>
+<text x="527.4" y="382.0" text-anchor="end" font-size="10" fill="#0f7f6c" transform="rotate(-38 527.4 382.0)">13 12:14 旧4-die(sk0)</text>
+<text x="577.1" y="382.0" text-anchor="end" font-size="10" fill="#0f7f6c" transform="rotate(-38 577.1 382.0)">13 12:35 opt09(→C1)</text>
+<text x="626.9" y="382.0" text-anchor="end" font-size="10" fill="#0f7f6c" transform="rotate(-38 626.9 382.0)">13 13:59 opt12(→C3)</text>
+<text x="676.6" y="382.0" text-anchor="end" font-size="10" fill="#0f7f6c" transform="rotate(-38 676.6 382.0)">13 14:10 opt13(→C5 HC)</text>
+<text x="726.3" y="382.0" text-anchor="end" font-size="10" fill="#0f7f6c" transform="rotate(-38 726.3 382.0)">13 14:22 opt14(→C5 QSA)</text>
+<text x="776.0" y="382.0" text-anchor="end" font-size="10" fill="#0f7f6c" transform="rotate(-38 776.0 382.0)">13 14:31 opt15(→C4)</text>
+<text x="825.7" y="382.0" text-anchor="end" font-size="10" fill="#b45309" transform="rotate(-38 825.7 382.0)">13 14:39 Q-AllToAll 否决</text>
+<text x="875.4" y="382.0" text-anchor="end" font-size="10" fill="#0f7f6c" transform="rotate(-38 875.4 382.0)">13 16:35 15-commit v2(5/5)</text>
+<text x="925.1" y="382.0" text-anchor="end" font-size="10" fill="#1f5fbf" transform="rotate(-38 925.1 382.0)">13 17:22 V7 校准</text>
+<text x="974.9" y="382.0" text-anchor="end" font-size="10" fill="#1f5fbf" transform="rotate(-38 974.9 382.0)">13 20:57 V8</text>
+<text x="1024.6" y="382.0" text-anchor="end" font-size="10" fill="#1f5fbf" transform="rotate(-38 1024.6 382.0)">13 21:34 V9 极限</text>
+<text x="1074.3" y="382.0" text-anchor="end" font-size="10" fill="#0f7f6c" transform="rotate(-38 1074.3 382.0)">14 00:50 wave1</text>
+<text x="1124.0" y="382.0" text-anchor="end" font-size="10" fill="#0f7f6c" transform="rotate(-38 1124.0 382.0)">14 02:11 7-commit(sk1)</text>
+<line x1="12" y1="474" x2="36" y2="474" stroke="#1f5fbf" stroke-width="2.2"/>
+<circle cx="24" cy="474" r="3.5" fill="#1f5fbf"/>
+<text x="42" y="478" font-size="11" fill="#333a42">独立引擎·采纳里程碑</text>
+<line x1="176" y1="474" x2="200" y2="474" stroke="#0f7f6c" stroke-width="2.2" stroke-dasharray="6,4"/>
+<circle cx="188" cy="474" r="3.5" fill="#0f7f6c"/>
+<text x="206" y="478" font-size="11" fill="#333a42">vllm-ascend·合入里程碑（虚线）</text>
+<circle cx="406" cy="474" r="4" fill="#d97706"/>
+<text x="416" y="478" font-size="11" fill="#333a42">未采纳 / 否决候选</text>
+<line x1="538" y1="474" x2="562" y2="474" stroke="#c8102e" stroke-width="1.4" stroke-dasharray="6,4"/>
+<text x="568" y="478" font-size="11" fill="#333a42">红线 = 独立引擎极限</text>
+<text x="12" y="496" font-size="10.2" fill="#6b7280">口径说明：纵轴为相对官方 2-die 中位数（1,268.0 ms）的耗时占比；15-commit 点取自 5/5 精度通过的 final_35b_tp4_cpuple_sk1_v2.json（625.1 ms, 49.3%）。</text>
+<text x="12" y="512" font-size="10.2" fill="#6b7280">注：横轴 opt09/opt12/opt13/opt14/opt15(→C1/C3/C5/C4) 为历史演进提交回顾映射，非 7-Commit 重排后顺序单变量消融；独立引擎不含 HTTP/V1 调度与 MTP Prefill。</text>
+</svg></div>
+  </div>
+  <div class="foot"><span>基线为官方 2-die 中位数 1,268.0 ms；15-commit 点对应 5/5 通过的 v2（625.1 ms, 49.3%）</span><span>8 / 16</span></div>
+</section>
+
+<!-- Slide 9 -->
+<section class="slide">
+  <p class="kicker">08 · 优化演进曲线（Flash）</p>
+  <h1 class="title">Qwen3.8-Flash-Next Prefill 16k：全程同 8-die 演进轨迹</h1>
+  <div class="head-rule"></div>
+  <div class="content">
+    <div class="chart-wrap"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1168 520" width="100%" height="100%" style="display:block;font-family:'Microsoft YaHei','PingFang SC','Source Han Sans SC',sans-serif;background:#fff">
+<text x="8" y="24" font-size="20" font-weight="700" fill="#1b1f24">Qwen3.8-Flash-Next · Prefill 16k 演进曲线（全程同 8-die TP=8）</text>
+<text x="8" y="47" font-size="12.5" fill="#5b6570">官方中位数 1,705.6 ms (100%) → 独立引擎 V14 341.2 ms (20.0%, 5.00×) → vllm-ascend 7-Commit 623.0 ms (36.5%, 2.74×；较 15-commit 679.9 ms 再降 −8.4%)</text>
+<rect x="58" y="68" width="1088" height="304" fill="#f8fafc" stroke="#e3e7ec" stroke-width="1"/>
+<line x1="58" y1="347.7" x2="1146" y2="347.7" stroke="#e9eef4" stroke-width="1"/>
+<text x="50" y="351.7" text-anchor="end" font-size="10.5" fill="#7c8794">20%</text>
+<line x1="58" y1="317.3" x2="1146" y2="317.3" stroke="#e9eef4" stroke-width="1"/>
+<text x="50" y="321.3" text-anchor="end" font-size="10.5" fill="#7c8794">30%</text>
+<line x1="58" y1="286.9" x2="1146" y2="286.9" stroke="#e9eef4" stroke-width="1"/>
+<text x="50" y="290.9" text-anchor="end" font-size="10.5" fill="#7c8794">40%</text>
+<line x1="58" y1="256.5" x2="1146" y2="256.5" stroke="#e9eef4" stroke-width="1"/>
+<text x="50" y="260.5" text-anchor="end" font-size="10.5" fill="#7c8794">50%</text>
+<line x1="58" y1="226.1" x2="1146" y2="226.1" stroke="#e9eef4" stroke-width="1"/>
+<text x="50" y="230.1" text-anchor="end" font-size="10.5" fill="#7c8794">60%</text>
+<line x1="58" y1="195.7" x2="1146" y2="195.7" stroke="#e9eef4" stroke-width="1"/>
+<text x="50" y="199.7" text-anchor="end" font-size="10.5" fill="#7c8794">70%</text>
+<line x1="58" y1="165.3" x2="1146" y2="165.3" stroke="#e9eef4" stroke-width="1"/>
+<text x="50" y="169.3" text-anchor="end" font-size="10.5" fill="#7c8794">80%</text>
+<line x1="58" y1="134.9" x2="1146" y2="134.9" stroke="#e9eef4" stroke-width="1"/>
+<text x="50" y="138.9" text-anchor="end" font-size="10.5" fill="#7c8794">90%</text>
+<line x1="58" y1="104.5" x2="1146" y2="104.5" stroke="#9aa6b4" stroke-width="1.2" stroke-dasharray="6,4"/>
+<text x="1140" y="99.5" text-anchor="end" font-size="11" fill="#5b6570">100% 官方基线中位数</text>
+<text x="50" y="108.5" text-anchor="end" font-size="10.5" fill="#7c8794">100%</text>
+<line x1="58" y1="74.1" x2="1146" y2="74.1" stroke="#e9eef4" stroke-width="1"/>
+<text x="50" y="78.1" text-anchor="end" font-size="10.5" fill="#7c8794">110%</text>
+<line x1="58" y1="347.7" x2="1146" y2="347.7" stroke="#c8102e" stroke-width="1.3" stroke-dasharray="6,4"/>
+<path d="M80.0,104.5 L129.7,340.7 L179.4,341.9 L229.1,344.6 L278.9,345.6 L328.6,345.6 L776.0,344.3 L825.7,346.5 L875.4,347.7" fill="none" stroke="#1f5fbf" stroke-width="2.2"/>
+<path d="M378.3,104.5 L428.0,211.2 L477.7,217.6 L527.4,268.0 L577.1,269.6 L626.9,275.6 L676.6,286.9 L726.3,287.2 L925.1,292.0 L974.9,297.5 L1124.0,297.5" fill="none" stroke="#0f7f6c" stroke-width="2.2" stroke-dasharray="7,5"/>
+<circle cx="80.0" cy="104.5" r="4.5" fill="#4b5563" stroke="#fff" stroke-width="1.4"/>
+<circle cx="129.7" cy="340.7" r="4.5" fill="#1f5fbf" stroke="#fff" stroke-width="1.4"/>
+<text x="129.7" y="330.7" text-anchor="middle" font-size="10.5" font-weight="700" fill="#1f5fbf">22.3%</text>
+<circle cx="179.4" cy="341.9" r="4.5" fill="#1f5fbf" stroke="#fff" stroke-width="1.4"/>
+<text x="179.4" y="357.9" text-anchor="middle" font-size="10.5" font-weight="700" fill="#1f5fbf">21.9%</text>
+<circle cx="229.1" cy="344.6" r="4.5" fill="#1f5fbf" stroke="#fff" stroke-width="1.4"/>
+<text x="229.1" y="334.6" text-anchor="middle" font-size="10.5" font-weight="700" fill="#1f5fbf">21.0%</text>
+<circle cx="278.9" cy="345.6" r="4.5" fill="#7c3aed" stroke="#fff" stroke-width="1.4"/>
+<text x="278.9" y="361.6" text-anchor="middle" font-size="10.5" font-weight="700" fill="#7c3aed">20.7%*</text>
+<circle cx="328.6" cy="345.6" r="4.5" fill="#7c3aed" stroke="#fff" stroke-width="1.4"/>
+<text x="328.6" y="335.6" text-anchor="middle" font-size="10.5" font-weight="700" fill="#7c3aed">20.7%*</text>
+<circle cx="776.0" cy="344.3" r="4.5" fill="#1f5fbf" stroke="#fff" stroke-width="1.4"/>
+<text x="776.0" y="334.3" text-anchor="middle" font-size="10.5" font-weight="700" fill="#1f5fbf">21.1%</text>
+<circle cx="825.7" cy="346.5" r="4.5" fill="#1f5fbf" stroke="#fff" stroke-width="1.4"/>
+<text x="825.7" y="362.5" text-anchor="middle" font-size="10.5" font-weight="700" fill="#1f5fbf">20.4%</text>
+<circle cx="875.4" cy="347.7" r="4.5" fill="#1f5fbf" stroke="#fff" stroke-width="1.4"/>
+<text x="875.4" y="337.7" text-anchor="middle" font-size="10.5" font-weight="700" fill="#1f5fbf">20.0%</text>
+<circle cx="378.3" cy="104.5" r="4.5" fill="#4b5563" stroke="#fff" stroke-width="1.4"/>
+<circle cx="428.0" cy="211.2" r="4.5" fill="#0f7f6c" stroke="#fff" stroke-width="1.4"/>
+<text x="428.0" y="227.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0f7f6c">64.9%</text>
+<circle cx="477.7" cy="217.6" r="4.5" fill="#0f7f6c" stroke="#fff" stroke-width="1.4"/>
+<text x="477.7" y="207.6" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0f7f6c">62.8%</text>
+<circle cx="527.4" cy="268.0" r="4.5" fill="#0f7f6c" stroke="#fff" stroke-width="1.4"/>
+<text x="527.4" y="258.0" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0f7f6c">46.2%</text>
+<circle cx="577.1" cy="269.6" r="4.5" fill="#0f7f6c" stroke="#fff" stroke-width="1.4"/>
+<text x="577.1" y="285.6" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0f7f6c">45.7%</text>
+<circle cx="626.9" cy="275.6" r="4.5" fill="#0f7f6c" stroke="#fff" stroke-width="1.4"/>
+<text x="626.9" y="265.6" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0f7f6c">43.7%</text>
+<circle cx="676.6" cy="286.9" r="4.5" fill="#0f7f6c" stroke="#fff" stroke-width="1.4"/>
+<text x="676.6" y="302.9" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0f7f6c">40.0%</text>
+<circle cx="726.3" cy="287.2" r="4.5" fill="#0f7f6c" stroke="#fff" stroke-width="1.4"/>
+<text x="726.3" y="277.2" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0f7f6c">39.9%</text>
+<circle cx="925.1" cy="292.0" r="4.5" fill="#0f7f6c" stroke="#fff" stroke-width="1.4"/>
+<text x="925.1" y="282.0" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0f7f6c">38.3%</text>
+<circle cx="974.9" cy="297.5" r="4.5" fill="#0f7f6c" stroke="#fff" stroke-width="1.4"/>
+<text x="974.9" y="313.5" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0f7f6c">36.5%</text>
+<circle cx="1124.0" cy="297.5" r="4.5" fill="#0f7f6c" stroke="#fff" stroke-width="1.4"/>
+<text x="1124.0" y="287.5" text-anchor="middle" font-size="10.5" font-weight="700" fill="#0f7f6c">36.5%</text>
+<circle cx="1024.6" cy="298.4" r="4.5" fill="#d97706" stroke="#fff" stroke-width="1.4"/>
+<text x="1024.6" y="288.4" text-anchor="middle" font-size="10.5" font-weight="700" fill="#b45309">36.2%</text>
+<circle cx="1074.3" cy="298.7" r="4.5" fill="#d97706" stroke="#fff" stroke-width="1.4"/>
+<text x="1074.3" y="314.7" text-anchor="middle" font-size="10.5" font-weight="700" fill="#b45309">36.1%</text>
+<text x="80.0" y="382.0" text-anchor="end" font-size="10" fill="#4b5563" transform="rotate(-38 80.0 382.0)">12 16:51 官方基线(8-die)</text>
+<text x="129.7" y="382.0" text-anchor="end" font-size="10" fill="#1f5fbf" transform="rotate(-38 129.7 382.0)">12 19:06 V7 TP8</text>
+<text x="179.4" y="382.0" text-anchor="end" font-size="10" fill="#1f5fbf" transform="rotate(-38 179.4 382.0)">12 19:12 V8</text>
+<text x="229.1" y="382.0" text-anchor="end" font-size="10" fill="#1f5fbf" transform="rotate(-38 229.1 382.0)">12 19:25 V10</text>
+<text x="278.9" y="382.0" text-anchor="end" font-size="10" fill="#7c3aed" transform="rotate(-38 278.9 382.0)">12 21:36 V11 MMRS*</text>
+<text x="328.6" y="382.0" text-anchor="end" font-size="10" fill="#7c3aed" transform="rotate(-38 328.6 382.0)">12 21:51 V12(EPLB 1.00)*</text>
+<text x="378.3" y="382.0" text-anchor="end" font-size="10" fill="#4b5563" transform="rotate(-38 378.3 382.0)">12 23:36 官方基线 vLLM起点</text>
+<text x="428.0" y="382.0" text-anchor="end" font-size="10" fill="#0f7f6c" transform="rotate(-38 428.0 382.0)">13 00:38 调优CLI(16k)</text>
+<text x="477.7" y="382.0" text-anchor="end" font-size="10" fill="#0f7f6c" transform="rotate(-38 477.7 382.0)">13 09:00 sk1基线</text>
+<text x="527.4" y="382.0" text-anchor="end" font-size="10" fill="#0f7f6c" transform="rotate(-38 527.4 382.0)">13 12:37 opt09(→C1)</text>
+<text x="577.1" y="382.0" text-anchor="end" font-size="10" fill="#0f7f6c" transform="rotate(-38 577.1 382.0)">13 14:01 opt12(→C3)</text>
+<text x="626.9" y="382.0" text-anchor="end" font-size="10" fill="#0f7f6c" transform="rotate(-38 626.9 382.0)">13 14:24 opt14(→C5)</text>
+<text x="676.6" y="382.0" text-anchor="end" font-size="10" fill="#0f7f6c" transform="rotate(-38 676.6 382.0)">13 14:32 opt15(→C4)</text>
+<text x="726.3" y="382.0" text-anchor="end" font-size="10" fill="#0f7f6c" transform="rotate(-38 726.3 382.0)">13 15:21 15-commit(sk1)</text>
+<text x="776.0" y="382.0" text-anchor="end" font-size="10" fill="#1f5fbf" transform="rotate(-38 776.0 382.0)">13 17:19 V12 校准(1.08)</text>
+<text x="825.7" y="382.0" text-anchor="end" font-size="10" fill="#1f5fbf" transform="rotate(-38 825.7 382.0)">13 20:57 V13</text>
+<text x="875.4" y="382.0" text-anchor="end" font-size="10" fill="#1f5fbf" transform="rotate(-38 875.4 382.0)">13 21:34 V14 极限</text>
+<text x="925.1" y="382.0" text-anchor="end" font-size="10" fill="#0f7f6c" transform="rotate(-38 925.1 382.0)">14 00:51 wave1(sk0)</text>
+<text x="974.9" y="382.0" text-anchor="end" font-size="10" fill="#0f7f6c" transform="rotate(-38 974.9 382.0)">14 01:02 wave2a(sk0)</text>
+<text x="1024.6" y="382.0" text-anchor="end" font-size="10" fill="#b45309" transform="rotate(-38 1024.6 382.0)">14 01:09 MTP5 否决</text>
+<text x="1074.3" y="382.0" text-anchor="end" font-size="10" fill="#b45309" transform="rotate(-38 1074.3 382.0)">14 01:25 K14 否决</text>
+<text x="1124.0" y="382.0" text-anchor="end" font-size="10" fill="#0f7f6c" transform="rotate(-38 1124.0 382.0)">14 01:51 7-commit(sk1)</text>
+<line x1="12" y1="474" x2="36" y2="474" stroke="#1f5fbf" stroke-width="2.2"/>
+<circle cx="24" cy="474" r="3.5" fill="#1f5fbf"/>
+<text x="42" y="478" font-size="11" fill="#333a42">独立引擎·采纳里程碑</text>
+<line x1="176" y1="474" x2="200" y2="474" stroke="#0f7f6c" stroke-width="2.2" stroke-dasharray="6,4"/>
+<circle cx="188" cy="474" r="3.5" fill="#0f7f6c"/>
+<text x="206" y="478" font-size="11" fill="#333a42">vllm-ascend·合入里程碑（虚线）</text>
+<circle cx="406" cy="474" r="4" fill="#d97706"/>
+<text x="416" y="478" font-size="11" fill="#333a42">未采纳 / 否决候选</text>
+<line x1="538" y1="474" x2="562" y2="474" stroke="#c8102e" stroke-width="1.4" stroke-dasharray="6,4"/>
+<text x="568" y="478" font-size="11" fill="#333a42">红线 = 独立引擎极限</text>
+<circle cx="716" cy="474" r="4" fill="#7c3aed"/>
+<text x="726" y="478" font-size="11" fill="#333a42">* 历史校准前口径（EPLB 1.00×，已废止）</text>
+<text x="12" y="496" font-size="10.2" fill="#6b7280">口径说明：* 标紫的 V11/V12 (20.7%) 为早期已废止的 EPLB 1.00× 校准前历史点（校准为公平 EPLB 1.08× 后 V12=360.5 ms/21.1%，再经 V14 压至 341.2 ms/20.0%）。</text>
+<text x="12" y="512" font-size="10.2" fill="#6b7280">注：opt09/opt12/opt14/opt15(→C1/C3/C5/C4) 为历史提交回顾映射，非重排后顺序消融；7-commit Coloc JSON 实测 rev 为 cb2d78b46（与 af5ca677c 仅差 1 行 CPU 单测守卫）。</text>
+</svg></div>
+  </div>
+  <div class="foot"><span>基线为官方 8-die 中位数 1,705.6 ms；早期 EPLB 1.00× 历史点已紫标区分，7-commit 实测 rev=cb2d78b46</span><span>9 / 16</span></div>
+</section>
+
+<!-- Slide 10 -->
+<section class="slide">
+  <p class="kicker">09 · 三线对照（含 PD 实测闭环与独立推演严格分表）</p>
+  <h1 class="title">官方 HTTP / 优化后 HTTP / 独立引擎参考上限：同口径分表对齐</h1>
+  <div class="head-rule"></div>
+  <div class="content">
+    <table class="tbl compact">
+      <tr><th style="width:195px">A. 混部 Colocated（同口径对齐）</th><th class="n">官方 HTTP</th><th class="n">优化后 HTTP</th><th class="n">独立引擎（参考上限）</th><th class="c">HTTP 提速</th><th class="c">独立参考</th><th class="c">HTTP 达独立</th></tr>
+      <tr><td><b>35B (2→4 die*)</b> Prefill 8k (ms)</td><td class="n">710.5</td><td class="n"><b style="color:var(--teal)">310.2</b></td><td class="n"><b style="color:var(--red)">183.5</b></td><td class="c">2.29×*</td><td class="c">3.87×*</td><td class="c"><b>59.2%</b></td></tr>
+      <tr><td><b>35B (2→4 die*)</b> Prefill 16k (ms)</td><td class="n">1,268.0</td><td class="n"><b style="color:var(--teal)">548.8</b></td><td class="n"><b style="color:var(--red)">343.2</b></td><td class="c">2.31×*</td><td class="c">3.69×*</td><td class="c"><b>62.5%</b></td></tr>
+      <tr><td><b>35B (2→4 die*)</b> Prefill 128k90 (ms)</td><td class="n">1,299.4</td><td class="n"><b style="color:var(--teal)">532.0</b></td><td class="n"><b style="color:var(--red)">320.2</b></td><td class="c">2.44×*</td><td class="c">4.06×*</td><td class="c"><b>60.2%</b></td></tr>
+      <tr><td><b>35B (2→4 die*)</b> Decode steady (tok/s)</td><td class="n">1,006.5</td><td class="n"><b style="color:var(--teal)">1,500.1</b></td><td class="n"><b style="color:var(--red)">1,993.8</b></td><td class="c">1.49×*</td><td class="c">1.98×*</td><td class="c"><b>75.2%</b></td></tr>
+      <tr class="grp"><td colspan="7">Qwen3.8-Flash-Next（全程同 8 die；独立引擎 Decode 采用单份规范 JSON <code>d14c_final</code>，含 MTP=5 vs 官方 MTP=3 差异标注）</td></tr>
+      <tr><td><b>Flash (8 die)</b> Prefill 8k (ms)</td><td class="n">1,000.2</td><td class="n"><b style="color:var(--teal)">355.6</b></td><td class="n"><b style="color:var(--red)">195.5</b></td><td class="c">2.81×</td><td class="c">5.12×</td><td class="c"><b>55.0%</b></td></tr>
+      <tr><td><b>Flash (8 die)</b> Prefill 16k (ms)</td><td class="n">1,705.6</td><td class="n"><b style="color:var(--teal)">623.0</b></td><td class="n"><b style="color:var(--red)">341.2</b></td><td class="c">2.74×</td><td class="c">5.00×</td><td class="c"><b>54.8%</b></td></tr>
+      <tr><td><b>Flash (8 die)</b> Prefill 128k90 (ms)</td><td class="n">1,681.6</td><td class="n"><b style="color:var(--teal)">674.6</b></td><td class="n"><b style="color:var(--red)">304.4</b></td><td class="c">2.49×</td><td class="c">5.52×</td><td class="c"><b>45.1%</b></td></tr>
+      <tr><td><b>Flash (8 die)</b> Decode <code>steady</code> (tok/s)</td><td class="n">1,231.9</td><td class="n"><b style="color:var(--teal)">1,307.3</b></td><td class="n"><b style="color:var(--red)">1,787.6</b> (D14c)</td><td class="c"><b>1.06×</b></td><td class="c">1.45×</td><td class="c"><b>73.1%</b></td></tr>
+      <tr class="hl-teal"><td><b>Flash (8 die)</b> Decode <code>agg</code> / <code>TPOT</code></td><td class="n">797.4 / 14.78ms</td><td class="n"><b style="color:var(--teal)">1,036.8 / 12.30ms</b></td><td class="n">— / 8.95 ms</td><td class="c"><b>1.30× / −16.7%</b></td><td class="c">—</td><td class="c">—</td></tr>
+    </table>
+    <div style="height:8px"></div>
+    <div class="grid2">
+      <table class="tbl compact">
+        <tr><th colspan="4">B1. 实测闭环 PD（HTTP + Mooncake，Flash 16-Die C=192）</th></tr>
+        <tr><th>场景</th><th class="n">官方闭环</th><th class="n">优化后闭环</th><th class="c">实测提升</th></tr>
+        <tr class="hl-teal"><td><b>16k / 1k</b></td><td class="n">30.9k / 1,933.6</td><td class="n"><b>42.4k / 2,652.1</b></td><td class="c"><b>+37.2%</b></td></tr>
+        <tr class="hl-teal"><td><b>128k90 / 1k</b></td><td class="n">252.9k / 1,975.5</td><td class="n"><b>331.5k / 2,590.2</b></td><td class="c"><b>+31.1%</b></td></tr>
+      </table>
+      <table class="tbl compact">
+        <tr><th colspan="3">B2. 独立引擎单侧上限推演（非实测闭环，不列相对官方倍数）</th></tr>
+        <tr><th>模型与推演拓扑</th><th class="n">16k 推演 (in / out)</th><th class="n">128k90 推演 (in / out)</th></tr>
+        <tr><td>35B <code>2P+2D</code>（bs=1 传 + 本地 1k D）</td><td class="n">27,655 / 1,728</td><td class="n">232,285 / 1,815</td></tr>
+        <tr><td>Flash <code>2×4P+8D</code>（bs=1 传 + 本地 1k D）</td><td class="n">58,886 / 3,680</td><td class="n">548,061 / 4,282</td></tr>
+      </table>
+    </div>
+    <p class="tiny" style="margin-top:6px">公式：Prefill “HTTP 达独立” = <code>独立引擎耗时 / vLLM 耗时</code>；Decode = <code>vLLM 吞吐 / 独立引擎吞吐</code>（越大越接近）。独立引擎不含 MTP Prefill 与 HTTP/V1 调度；B2 为单侧 <code>min(P, D)</code> + 解析 <code>+1/40</code>、<code>+1/48</code> MTP 推演。</p>
+  </div>
+  <div class="foot"><span>数据源：{35b,flash}/baseline/ 与 vllm_integration/benchmarks/ 原始 JSON · 35B 统一中位数 · Flash 独立 Decode 取单文件 d14c_final</span><span>10 / 16</span></div>
+</section>
+
+<!-- Slide 11 -->
+<section class="slide">
+  <p class="kicker">10 · 质量门禁闭环与跨模型泛化验证</p>
+  <h1 class="title">工程质量门禁闭环，并在 Qwen3.8-27B Phase 2 完成全业务精度验收</h1>
+  <div class="head-rule"></div>
+  <div class="content">
+    <div class="grid2">
+      <div>
+        <div class="card" style="margin-bottom:10px">
+          <h3>工程排雷与门禁沉淀（已固化进 Skill）</h3>
+          <table class="tbl compact" style="margin-top:6px">
+            <tr><th style="width:155px">排查出的典型陷阱</th><th>闭环措施与后续补齐项</th></tr>
+            <tr><td><code>n_seed=4</code> 克隆 / 零传输拼数</td><td>改为 48/128 独立 Prompt；单侧推演与实测闭环 PD 严格分表</td></tr>
+            <tr><td>Decode 重复模板偏差</td><td>统一切换 <code>build_vllm_decode_prompts()</code> 同源多样 Prompt</td></tr>
+            <tr><td><code>EPLB 1.00×</code> 过拟合</td><td>改用 <code>1.08×</code>（后续补充独立留出自然语料重采路由表）</td></tr>
+            <tr><td>K8 2048 截断 / K16 越界</td><td>K8 扩至 2560、K16 分块 1024；<b>K1–K18 落盘单测 PASS</b>（K19/K20 与新变体待补）</td></tr>
+            <tr><td>跨卡 PD 漏传 <code>qsa_idx_comp_k</code></td><td>补传后 <code>48/48</code> 精确（16k <code>pipelined_delta</code> 1,005.8 ms 争用现象已记录）</td></tr>
+            <tr><td>CLI 与代码收益混杂</td><td>建立 Tuned-CLI 基线拆分归因；单份规范 JSON 统计；SHA-256 复现脚本待补档</td></tr>
+          </table>
+        </div>
+      </div>
+      <div>
+        <div class="card" style="border-top:4px solid var(--teal);background:#eefaf6;border-color:#bfe3da">
+          <h3 style="color:var(--teal)">Skill 跨模型泛化验证：Qwen3.8-27B-W8A8（Phase 2 v5 L6 最新验收）</h3>
+          <p style="color:#1f3b35;margin-bottom:8px">复用 <code>ascend-limit-to-vllm</code> 方法论完成 27B（48 GDN + 16 FullAttn + MTP）<b>12 个原子 PR</b>（<code>perf/qwen38-27b-a3-limit@e0dfb1129</code>，<code>vllm</code> 零修改）：</p>
+          <ul class="bul" style="color:#1f3b35">
+            <li><b>Coloc SP TP=2（L6 L2-Pipe）</b>：Prefill 16k <code>1,722.7 → 1,360.7–1,372.8 ms</code>（<b>−21.0%</b>），框架内实测 <b>119.76 ms 硬件 Cube ∥ Vector 重叠</b>；Decode <code>34.29 ms/step</code>（prof）达裸金属 L6 <b>92.6%</b></li>
+            <li><b>16-Die 闭环 6P2D v5（C=128）</b>：<code>42,526.6 in / 2,657.9 out tok/s</code>（<code>166.1 out/die</code>，较 v3 <code>+8.9%</code>）</li>
+            <li><b>全业务精度验收 PASS（零权重修改）</b>：
+              <br>• <b>GSM8K (N=100)</b>：Coloc SP <b>95%</b> / Non-SP P2P <b>97%</b> / Mooncake PD <b>96%</b>（官方 <code>96%</code>）
+              <br>• <b>GPQA-Diamond (N=50, completed)</b>：Coloc SP <b>80.8%</b>（官方 <code>78.1%</code>，快 <code>17.1%</code>）
+              <br>• <b>8k–128k Passkey NIAH</b>：全拓扑 <b>10/10 (100%)</b>（含 Mooncake RDMA PD）
+            </li>
+          </ul>
+        </div>
+        <div class="card" style="margin-top:10px">
+          <p class="small"><b>下一步行动：</b>参照 27B <code>business_accuracy_report.md</code> 模板，为 35B / Flash <code>vllm-ascend</code> 服务侧补跑长上下文 Passkey + GSM8K/GPQA 业务验收与 C7 开关 A/B。</p>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="foot"><span>数据源：35b/flash 排雷记录 · 27b/docs/phase2_final_report.md · 27b/docs/business_accuracy_report.md</span><span>11 / 16</span></div>
+</section>
+
+<!-- Slide 12 (Appendix A) -->
+<section class="slide">
+  <p class="kicker appx">附录 A · 独立引擎优化架构（Tier 1–3）</p>
+  <h1 class="title">三层收益梯度与结构 / 拓扑 / 显存减法明细</h1>
+  <div class="head-rule appx"></div>
+  <div class="content">
+    <div class="grid3" style="margin-bottom:10px">
+      <div class="card" style="padding:9px 12px;border-top:3px solid var(--red)">
+        <h3>Tier 1 · 结构/拓扑/显存减法（&gt;50%）</h3>
+        <p class="tiny">Prefill Hybrid TP×CP、Decode DP×TP+MC2、Zero-HBM CPU UVA PLE、<code>disable_recompute</code> + 内部 checkpoint、A3 <code>EP≤top_k</code> ALLGATHER + Pre-AG INT8、Zig-Zag LI</p>
+      </div>
+      <div class="card" style="padding:9px 12px;border-top:3px solid var(--amber)">
+        <h3>Tier 2 · 图捕获与通算掩盖</h3>
+        <p class="tiny">Decode 整网 <code>NPUGraph</code>（图内 MTP 拒绝采样）、Zero-D2H <code>group_list</code>、<code>ple_stream</code> L0→L2 预取、多流 Cube∥Vector、局部 <code>MM+RS AIV</code></p>
+      </div>
+      <div class="card" style="padding:9px 12px;border-top:3px solid var(--blue)">
+        <h3>Tier 3 · Profiler 驱动核融合</h3>
+        <p class="tiny">严格以 <code>kernel_details.csv</code> 区间并集驱动，先 Pure Triton Persistent（48 block），必要时上 AscendC/CATLASS（K1–K20）</p>
+      </div>
+    </div>
+    <table class="tbl compact">
+      <tr><th style="width:58px">模型</th><th style="width:195px">大颗粒结构/拓扑减法</th><th>技术原理</th><th style="width:235px">实测效果</th></tr>
+      <tr><td rowspan="3"><b>35B</b></td>
+        <td><b>Decode DP2×TP2</b></td>
+        <td>4 die 分 2 组、组内 SIO TP=2，<b>零跨卡 HCCS_SW</b>；完胜 DP1×TP4 / DP4×TP1 / EP4 MegaMoE</td>
+        <td><code>20.33 ms/step</code> · <b>1,993.8 tok/s</b>（相对 2-die 官方 1.98×）</td></tr>
+      <tr><td><b>Prefill Hybrid TP2×CP2</b></td>
+        <td>CP 按序列切分 QSA（<code>nq=8</code>），头内通信走卡内 SIO</td>
+        <td>GBSA <code>19.3 ms</code>（vLLM TP=4 为 <code>88.3 ms</code>）</td></tr>
+      <tr><td><b>Zero-HBM CPU UVA PLE</b></td>
+        <td>Host <code>HostUvaBuffer</code> 设备指针直读 + <code>ple_stream</code> L0–1 重叠；官方原已开 CPU offload</td>
+        <td>相对 On-HBM 省 <b>85.83 GiB</b>（<code>92.16 GB</code>），反快 0.26 ms/step</td></tr>
+      <tr><td rowspan="3"><b>Flash</b></td>
+        <td><b>Prefill Hybrid TP2×CP4</b></td>
+        <td>128k LightningIndexer / Union GBSA 计算量 ÷4，头内通信不跨卡</td>
+        <td>118k 冷启 <code>2.75 s</code>；128k90 <code>304.4 ms</code></td></tr>
+      <tr><td><b>Decode DP4×TP2 + EP8 MC2</b></td>
+        <td><b>TP=2</b> 把 48 层 Attention AllReduce 锁死在卡内 SIO；MoE 走单图 <code>EP=8 MC2</code>（bs=16 用 <code>DP2×TP4, MTP=5</code>）</td>
+        <td>128 独立 Prompt <code>bs=128</code> 实测 <b>7,003.4 tok/s @ 18.28 ms</b>（bs=16 D14c <code>1,787.6 tok/s</code>）</td></tr>
+      <tr><td><b>Zero-HBM CPU UVA PLE</b></td>
+        <td>分片 INT8 PLE 表 + FP32 scale 驻 Host，由 <b>K11</b> 查表核直读</td>
+        <td>相对 On-HBM 省 <b>53.7–107.3 GiB</b> HBM，释放长文 KV 空间</td></tr>
+      <tr class="hl"><td><b>双模型</b></td>
+        <td><b>disable_recompute + 内部 ckpt</b></td>
+        <td>取消 GDN 重算并改为单遍内部 checkpoint，保住 128k90 无损前缀缓存</td>
+        <td>落地 C1：Flash Prefill <b>−26~−34%</b>；35B <b>−22~−36%</b></td></tr>
+    </table>
+  </div>
+  <div class="foot"><span>数据源：35b/docs/FINAL_REPORT.md · flash/docs/FINAL_REPORT.md</span><span>12 / 16</span></div>
+</section>
+
+<!-- Slide 13 (Appendix B) -->
+<section class="slide">
+  <p class="kicker appx">附录 B · 独立引擎融合核与硬件时间线</p>
+  <h1 class="title">自研核 K1–K20、多流重叠与同时间线 <code>kernel_details.csv</code> 占空比</h1>
+  <div class="head-rule appx"></div>
+  <div class="content">
+    <div class="grid2">
+      <div>
+        <table class="tbl compact">
+          <tr><th style="width:130px">代表核 / 优化</th><th>技术原理与校准实测</th></tr>
+          <tr><td><b>K14 CubeMix</b><br><span class="tiny">CATLASS MIX</span></td><td><code>KERNEL_TYPE_MIX_AIC_1_2</code> 把 80L HC 5 算子坍缩为 1 发射（400→80），直读 NZ；35B <code>−2.30~2.60 ms/step</code>（Flash 退化未进 vLLM）</td></tr>
+          <tr><td><b>K13 GDN Super</b></td><td>30L GDN 6 合 1（180→30 发射），per-hv 无竞争 <code>conv_state</code>；端到端 <code>−0.67~1.09 ms/step</code></td></tr>
+          <tr><td><b>K3 / K3_gl</b></td><td>融合 SwiGLU+DynQuant，<code>K3_gl</code> 设备端读 <code>group_list</code> 跳过 padding（Zero-D2H OOD 安全）；微基准 <b>8.57–8.71×</b></td></tr>
+          <tr><td><b>K8 V3 / K15 / K16</b></td><td>K8 V3 去 <code>PIPE_ALL</code> + 双缓冲 + 256B 错位（35B 16k <code>24.70→16.37 ms</code>）；K15/K16 合并 Router 与 SharedGateAdd</td></tr>
+          <tr><td><b>多流 &amp; 局部 MM+RS</b></td><td><code>in_proj_qkv ∥ in_proj_zab+K17</code> <b>区间并集净降 −7.77 ms</b>（<code>32.12→24.35 ms</code>）；局部 <code>MM+RS AIV</code> 消除独立 RS</td></tr>
+          <tr><td><b>PD 分层异步 HCCS</b></td><td>逐层异步传 KV + GDN + <code>qsa_idx_comp_k</code>，<code>48/48</code> 精确（注：<code>our_flash_pd_xfer_ablation.json</code> 16k <code>pipelined_delta</code> 受并发争用影响达 1,005.8 ms，慢于 <code>bulk_full</code> 566.8 ms）</td></tr>
+          <tr><td><b>单测覆盖边界</b></td><td><b>K1–K18 落盘单测通过</b>（含 K8 D=2560 与 K16/K18 大 T）；K19/K20、K14+Quant、K3_gl 与 K16 T=2048 待补落盘单测</td></tr>
+        </table>
+      </div>
+      <div>
+        <div class="card" style="margin-bottom:10px">
+          <h3>独立引擎单时间线占空比（<code>analyze_trace.py</code> 区间并集，含 AI_CPU 通信）</h3>
+          <table class="tbl compact" style="margin-top:6px">
+            <tr><th>里程碑 Trace（同条 Trace 内相除）</th><th class="n">Trace Wall</th><th class="n">busy (%)</th><th class="n">exposed_hcom</th><th class="n">idle (%)</th></tr>
+            <tr><td><b>35B Prefill V9</b>（含 AI_CPU 通信）</td><td class="n">358.43 ms</td><td class="n"><b>81.3%</b> (291.3)</td><td class="n"><b>49.7 ms</b></td><td class="n">4.9%</td></tr>
+            <tr><td class="tiny">└ 仅统计 HCCL 核口径</td><td class="n tiny">358.43</td><td class="n tiny">83.4% (298.9)</td><td class="n tiny">42.1 ms</td><td class="n tiny">4.9%</td></tr>
+            <tr><td><b>Flash Prefill V14</b>（含 AI_CPU 通信）</td><td class="n">349.19 ms</td><td class="n"><b>79.9%</b> (279.0)</td><td class="n"><b>59.1 ms</b></td><td class="n">3.2%</td></tr>
+            <tr><td class="tiny">└ 仅统计 HCCL 核口径</td><td class="n tiny">349.19</td><td class="n tiny">84.2% (294.0)</td><td class="n tiny">44.1 ms</td><td class="n tiny">3.2%</td></tr>
+            <tr class="hl-teal"><td><b>35B Decode D7f</b> (TP=2)</td><td class="n">20.43 ms</td><td class="n"><b>93.6%</b></td><td class="n">0.77 ms</td><td class="n"><b>2.7%</b> (0.55)</td></tr>
+            <tr class="hl-teal"><td><b>Flash Decode D14 final</b> (TP=4)</td><td class="n">28.99 ms</td><td class="n"><b>89.7%</b></td><td class="n">1.98 ms</td><td class="n"><b>3.0%</b> (0.87)</td></tr>
+          </table>
+          <p class="tiny" style="margin-top:6px">注：所有占空比严格在同一条 Trace 内以 <code>busy_ms / trace_wall_ms</code> 计算；Flash D14 Wave A Decode 占空比为 <code>90.1% / idle 0.87 ms</code>。</p>
+        </div>
+        <div class="card" style="background:#fdf8ee;border-color:#ecd8b4">
+          <h3 style="color:var(--amber)">单请求 A3 Prefill 的物理瓶颈</h3>
+          <p>在无独立 SDMA 引擎的 A3 上，TP=4/8 单请求 Prefill 存在 <code>~12–17%</code> 不可掩盖的集体通信与 Eager 发射间隙；Decode 全图捕获后 <code>idle</code> 已压至 <code>2.7–3.0%</code>（&lt;0.9 ms/step）。</p>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="foot"><span>数据源：35b / flash profiles/*_kernel_details.csv · test_flash_ascendc_kernels.py</span><span>13 / 16</span></div>
+</section>
+
+<!-- Slide 14 (Appendix C) -->
+<section class="slide">
+  <p class="kicker appx">附录 C · 独立引擎单份规范 JSON 明细与精度记录</p>
+  <h1 class="title">零跨 JSON 拼数：独立引擎性能与精度逐文件对照</h1>
+  <div class="head-rule appx"></div>
+  <div class="content">
+    <table class="tbl compact">
+      <tr><th style="width:155px">模型与场景</th><th class="n">官方基线</th><th class="n">独立引擎单 JSON</th><th class="c">参考倍数</th><th>规范存档 JSON 与精度/口径说明</th></tr>
+      <tr class="grp"><td colspan="5">Qwen4-35B-A3B（40L = 30 GDN + 10 QSA，256E Top-8，W4A8；官方 2-die → 独立 4-die，含 2× 扩卡）</td></tr>
+      <tr><td>Prefill 8k/16k/128k90</td><td class="n">710.5 / 1,268.0 / 1,299.4</td><td class="n"><b>183.5 / 343.2 / 320.2 ms</b></td><td class="c">3.87 / 3.69 / 4.06×*</td><td><code>prefill_v9_waveB2_tp4_fair.json</code>；长文 <b>48/48 (100%)</b></td></tr>
+      <tr><td>Decode bs=16 (MTP=3)</td><td class="n">1,006.5 (TPOT 16.91)</td><td class="n"><b>1,993.8 tok/s</b> (20.33 / 8.03 ms)</td><td class="c">1.98×*</td><td><code>decode_d7f_final_dp2_tp2_bs16_fair.json</code>；局部 <code>q1 vs MTP3 = 189/256 (3/8)</code></td></tr>
+      <tr class="grp"><td colspan="5">Qwen3.8-Flash-Next（48L = 36 GDN + 12 QSA，512E Top-10，W4A8；全程同 8-die）</td></tr>
+      <tr><td>Prefill 8k/16k/128k90</td><td class="n">1,000.2 / 1,705.6 / 1,681.6</td><td class="n"><b>195.5 / 341.2 / 304.4 ms</b></td><td class="c">5.12 / 5.00 / 5.52×</td><td><code>prefill_v14_waveB2_tp8_notbo_fair.json</code>；长文 <b>48/48 (100%)</b></td></tr>
+      <tr><td>Decode bs=16 (<b>D14c</b>, MTP=5)</td><td class="n">1,231.9 (TPOT 14.78, MTP=3)</td><td class="n"><b>1,787.6 tok/s</b> (29.35 / 8.95 ms)</td><td class="c">1.45×</td><td><code>decode_d14c_final_dp2_tp4_bs16_mtp5_fair.json</code>；<b><code>q1 vs MTP5 = 256/256 (8/8)</code></b>（注：Wave A <code>1,832.2 tok/s</code> 对应 <code>224/256 (6/8)</code>；存在 MTP=5 vs 官方 MTP=3 深度差）</td></tr>
+    </table>
+    <div style="height:10px"></div>
+    <table class="tbl compact">
+      <tr><th colspan="4">完整精度与确定性记录（按原始 JSON 明细列示）</th></tr>
+      <tr><th style="width:200px">校验文件 / 项目</th><th style="width:210px">核心实测指标</th><th style="width:220px">自由生成 / 一致性细项</th><th>已知限制与待补项</th></tr>
+      <tr><td><code>acc_decode_d7f_final.json</code> (35B)</td><td>TF Top-1 <b>305/320 (95.31%)</b></td><td><code>free q1 vs MTP3 = 142/320 (44.4%)</code></td><td>BF16/W4A8 长链自由生成易因近并列分叉</td></tr>
+      <tr><td><code>acc_flash_decode_d14_tp4_final.json</code></td><td>TF Top-1 <b>304/320 (95.0%)</b> · Top-5 <b>320/320</b></td><td><code>free q1 vs MTP = 217/320 (67.8%)</code></td><td>JSON 元信息记录为默认 <code>EPLB 1.0</code>，待按 <code>1.08</code> 复跑补档</td></tr>
+      <tr><td><code>vllm-ascend</code> 7-Commit 服务侧</td><td>5 条短提示（32 tok）首 token 前缀 <b>5/5</b></td><td>完整字符前缀每模型 <b>2/5</b>（4/5 参考首 token 为 <code>
+
+</code>）</td><td>长上下文与 GSM8K/GPQA 业务精度待按 27B 模板补齐</td></tr>
+      <tr><td><code>HCCL_DETERMINISTIC</code> SHA-256</td><td>双模型双轮 SHA-256 比特一致</td><td><code>35B: 58f751ce…</code> / <code>Flash: 067429cb…</code></td><td>当前为作者本地运行记录，待补落盘复现脚本</td></tr>
+    </table>
+  </div>
+  <div class="foot"><span>数据源：{35b,flash}/benchmarks/ 单份规范性能与精度 JSON</span><span>14 / 16</span></div>
+</section>
+
+<!-- Slide 15 (Appendix D) -->
+<section class="slide">
+  <p class="kicker appx">附录 D · 会话脉络与 Skill 五轮沉淀</p>
+  <h1 class="title">四天 7,837 步推进轨迹与 <code>ascend-limit-to-vllm</code> 交付结构</h1>
+  <div class="head-rule appx"></div>
+  <div class="content">
+    <div class="timeline" style="margin-bottom:14px">
+      <div class="tl-line"></div>
+      <div class="tl-items">
+        <div class="tl-item"><div class="d">12-11 16:31</div><div class="t">35B 基线与探顶</div><div class="b">锁定 main@d74134525，完成 35B V0→V6 / D0→D7c 与 PD 异步传输</div></div>
+        <div class="tl-item"><div class="d">12-12 16:51</div><div class="t">Flash 16-Die 全量</div><div class="b">48L/512E 新模型：TP8 混部 + 16-Die PD，自研核扩展至 K1–K20</div></div>
+        <div class="tl-item"><div class="d">12-13 00:00 → 18:00</div><div class="t">回灌 + 门禁排雷</div><div class="b">修 K8/K16/PD 精度，补硬件 Trace，重整为 7 个原子 PR（131/131 单测）</div></div>
+        <div class="tl-item"><div class="d">12-14 → 12-15</div><div class="t">Skill 沉淀 + 27B 闭环</div><div class="b">五轮迭代 Skill + 4 个脚本纠偏；在 Qwen3.8-27B Phase 2 完成业务验收</div></div>
+      </div>
+    </div>
+    <div class="grid2">
+      <div>
+        <div class="numlist">
+          <div class="item"><div class="h">V1 · 两阶段方法论骨架</div><div class="d">抽出 Phase 1 独立探顶 → Phase 2 4 桶分类回灌 + 三层收益梯度</div></div>
+          <div class="item"><div class="h">V2 · 固定 Case 与通用脚本</div><div class="d">固化 <code>bench_perf_and_acc.py</code>、<code>profile_vllm_server.py</code> 防止评测漂移</div></div>
+          <div class="item"><div class="h">V3 · 6 文件独立引擎蓝图</div><div class="d"><code>standalone_engine_architecture.md</code> 防止把独立引擎写成“小 vLLM”</div></div>
+          <div class="item"><div class="h">V4 · 三轴屋顶线门禁</div><div class="d">时间线占空 + 实测峰值屋顶线 + Top-5 核天花板 + 精度反作弊</div></div>
+          <div class="item"><div class="h">V5 · 4 个脚本 Bug 纠偏</div><div class="d">自然多文件语料（唯一 token 293→2,801）、128k90 精度、失败非零退出、SSE 同步采 Trace、支持 <code>op_summary</code> 与 AI_CPU 通信分类</div></div>
+        </div>
+      </div>
+      <div>
+        <div class="card">
+          <h3>Skill 文件清单（<code>skills/ascend-limit-to-vllm/</code>）</h3>
+          <table class="tbl compact" style="margin-top:5px">
+            <tr><th>文件</th><th>职责</th></tr>
+            <tr><td><code>SKILL.md</code></td><td>两阶段总纲、三层梯度、硬件极限退出门禁与防挂死守则</td></tr>
+            <tr><td><code>references/phase1_standalone_limit.md</code></td><td>探顶 playbook、拓扑选型、多流与屋顶线对账</td></tr>
+            <tr><td><code>references/phase2_vllm_ascend_porting.md</code></td><td>A/B/C/D 四桶分类、Dynamo/ACLGraph 陷阱与 PR 重整</td></tr>
+            <tr><td><code>references/ascend_hardware_and_pitfalls.md</code></td><td>A2/A3 硬件实测参数与反模式目录</td></tr>
+            <tr><td><code>references/benchmark_and_accuracy_spec.md</code></td><td>固定性能用例与多层级精度门禁</td></tr>
+            <tr><td><code>references/standalone_engine_architecture.md</code></td><td>6 文件裸金属引擎设计蓝图</td></tr>
+            <tr><td><code>scripts/{bench_perf_and_acc,profile_vllm_server}.py</code></td><td>性能/精度固定套件与在线服务一键采 Trace</td></tr>
+            <tr><td><code>scripts/{analyze_trace,trace_delta}.py</code></td><td><code>kernel_details</code>/<code>op_summary</code> 区间并集与逐毫秒对比</td></tr>
+          </table>
+        </div>
+      </div>
+    </div>
+  </div>
+  <div class="foot"><span>会话 bc5fe96f（7,837 步 · 4,211 工具调用 · 15+ 否决项）· 2026-12-11 → 12-15</span><span>15 / 16</span></div>
+</section>
+
+<!-- Slide 16 (Appendix E) -->
+<section class="slide">
+  <p class="kicker appx">附录 E · 可复用工作流与资产索引</p>
+  <h1 class="title">一套四阶段流程 + 报告与代码版本索引</h1>
+  <div class="head-rule appx"></div>
+  <div class="content">
+    <table class="tbl" style="margin-bottom:14px">
+      <tr><th style="width:105px">阶段</th><th>核心动作</th><th style="width:230px">强制验收产出</th></tr>
+      <tr><td><b>Phase 0</b></td><td>锁定固定用例 + 双基线（官方默认 / Tuned-CLI 0 代码改动）+ 黄金精度参考</td><td>双基线 JSON + 精度基准</td></tr>
+      <tr><td><b>Phase 1</b></td><td>6 文件独立引擎；Tier 1 结构减法 → Tier 2 图捕获/掩盖 → Tier 3 Triton 优先再 AscendC</td><td>硬件极限参考 + 区间并集 Trace</td></tr>
+      <tr><td><b>Phase 2</b></td><td>先采 vLLM Trace 定位框架黑洞；按通用性×ROI 分桶回灌原子 PR；拆清 CLI 与代码收益</td><td>纯净 PR 栈 + 三桶差距归因</td></tr>
+      <tr><td><b>Phase 3</b></td><td>补齐业务精度验收（GSM8K/GPQA/128k Passkey）并将排雷规则沉淀回 Skill</td><td>业务验收报告 + 可复用 Skill</td></tr>
+    </table>
+    <div class="card">
+      <h3>归档文件与仓库索引</h3>
+      <p class="small" style="line-height:1.85">
+        <b>归档索引</b>　<a href="../README.md">README.md</a>（含各项实测数据链接，本演示稿已内嵌两张 SVG 图表）<br>
+        <b>集成报告</b>　<a href="VLLM_INTEGRATION_REPORT.md">双模型集成报告</a> · <a href="QWEN4_35B_VLLM_REPORT.md">35B 专项报告</a><br>
+        <b>配套文档</b>　<a href="REPORT_REVIEW.md">原稿评审记录</a> · <a href="A2_MIGRATION_HANDOVER.md">A2 迁移说明</a><br>
+        <b>归档范围</b>　独立引擎、27B 的研究资料、分析工具和原始硬件时间线另行保存。<br>
+        <b>代码仓</b>：<code>vllm-ascend</code> 分支 <code>perf/qwen4-flash-next-a3-limit</code>（HEAD <code>af5ca677c</code>，Flash Coloc <code>cb2d78b46</code>）&amp; <code>perf/qwen38-27b-a3-limit</code>（HEAD <code>e0dfb1129</code>）；<code>vllm</code> 零修改
+      </p>
+    </div>
+  </div>
+  <div class="foot"><span>全部数据经原始 JSON / CSV 逐项核验 · 2026-12-15</span><span>16 / 16</span></div>
+</section>
+
+</div></div>
+
+<div id="hud">
+  <button id="prev">←</button>
+  <span id="counter">1 / 16</span>
+  <div id="dots"></div>
+  <button id="next">→</button>
+  <button id="toc">目录</button>
+</div>
+
+<div id="menu">
+  <button class="close" id="closeMenu">×</button>
+  <h2>目录 · 共 16 页（P1–P11 正文 · P12–P16 附录）</h2>
+  <div class="mgrid" id="mgrid"></div>
+</div>
+
+<script>
+(function(){
+  var slides = Array.prototype.slice.call(document.querySelectorAll('.slide'));
+  var total = slides.length;
+  var cur = 0;
+  var stage = document.getElementById('stage');
+  var dots = document.getElementById('dots');
+  var counter = document.getElementById('counter');
+  var progress = document.getElementById('progress');
+  var mgrid = document.getElementById('mgrid');
+
+  function fit(){
+    var w = window.innerWidth, h = window.innerHeight;
+    var s = Math.min(w / 1280, (h - 46) / 720);
+    stage.style.transform = 'scale(' + s + ')';
+  }
+  window.addEventListener('resize', fit);
+  fit();
+
+  slides.forEach(function(s, i){
+    var d = document.createElement('i');
+    d.addEventListener('click', function(){ go(i); });
+    dots.appendChild(d);
+    var a = document.createElement('a');
+    a.href = 'javascript:void(0)';
+    var t = s.querySelector('.title');
+    a.innerHTML = '<b>' + (i + 1) + '</b>' + (t ? t.textContent.trim() : '');
+    a.addEventListener('click', function(){ go(i); closeMenu(); });
+    mgrid.appendChild(a);
+  });
+
+  function go(i){
+    cur = Math.max(0, Math.min(total - 1, i));
+    slides.forEach(function(s, k){
+      s.classList.toggle('active', k === cur);
+      if (k === cur) { s.style.animation = 'none'; void s.offsetWidth; s.style.animation = ''; }
+    });
+    Array.prototype.forEach.call(dots.children, function(d, k){ d.classList.toggle('on', k === cur); });
+    counter.textContent = (cur + 1) + ' / ' + total;
+    progress.style.width = ((cur + 1) / total * 100) + '%';
+    try { if (history.replaceState) history.replaceState(null, '', '#' + (cur + 1)); } catch (e) {}
+  }
+
+  function next(){ go(cur + 1); }
+  function prev(){ go(cur - 1); }
+
+  document.getElementById('next').addEventListener('click', next);
+  document.getElementById('prev').addEventListener('click', prev);
+
+  document.addEventListener('keydown', function(e){
+    if (e.key === 'ArrowRight' || e.key === 'PageDown' || e.key === ' ') { e.preventDefault(); next(); }
+    else if (e.key === 'ArrowLeft' || e.key === 'PageUp') { e.preventDefault(); prev(); }
+    else if (e.key === 'Home') { go(0); }
+    else if (e.key === 'End') { go(total - 1); }
+    else if (e.key === 'g' || e.key === 'G') { toggleMenu(); }
+    else if (e.key === 'Escape') { closeMenu(); }
+  });
+
+  stage.addEventListener('click', function(e){
+    var r = stage.getBoundingClientRect();
+    var x = (e.clientX - r.left) / r.width;
+    if (x < 0.38) prev(); else if (x > 0.62) next();
+  });
+
+  function toggleMenu(){ document.getElementById('menu').classList.toggle('open'); }
+  function closeMenu(){ document.getElementById('menu').classList.remove('open'); }
+  document.getElementById('toc').addEventListener('click', toggleMenu);
+  document.getElementById('closeMenu').addEventListener('click', closeMenu);
+  document.getElementById('menu').addEventListener('click', function(e){
+    if (e.target === this) closeMenu();
+  });
+
+  var h = parseInt((location.hash || '').replace('#', ''), 10);
+  go(isNaN(h) ? 0 : h - 1);
+})();
+</script>
+</body>
+</html>

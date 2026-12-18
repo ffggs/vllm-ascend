@@ -1,0 +1,390 @@
+{
+  "timestamp": "2026-12-13 17:48:16",
+  "base_url": "http://127.0.0.1:18860",
+  "model": "qwen3.8-flash-next",
+  "scenarios": {
+    "prefill_8k": {
+      "num_runs": 3,
+      "prompt_tokens": 8192,
+      "completion_tokens": 1024,
+      "ttft_mean_s": 0.3678231166365246,
+      "ttft_median_s": 0.35558578185737133,
+      "ttft_min_s": 0.3555662930011749,
+      "ttft_max_s": 0.39231727505102754,
+      "ttft_all_s": [
+        0.3555662930011749,
+        0.35558578185737133,
+        0.39231727505102754
+      ],
+      "tpot_mean_ms": 8.806506189575032,
+      "tpot_median_ms": 9.16079292847672,
+      "e2e_mean_s": 9.377095839940012,
+      "decode_tok_s_mean": 113.9665999363974,
+      "metrics_delta": {
+        "vllm:spec_decode_num_drafts_total": 1090.0,
+        "vllm:prefix_cache_queries_total": 24576.0,
+        "vllm:generation_tokens_total": 3072.0,
+        "vllm:prompt_tokens_total": 24576.0,
+        "vllm:spec_decode_num_accepted_tokens_total": 1981.0,
+        "vllm:spec_decode_num_draft_tokens_total": 3270.0,
+        "vllm:prefix_cache_hits_total": 0.0,
+        "prefix_cache_hit_rate": 0.0,
+        "spec_decode_acceptance_rate": 0.6058103975535168,
+        "spec_decode_mean_tokens_per_step": 2.8174311926605506
+      },
+      "runs": [
+        {
+          "t_start": 2259637.450046326,
+          "t_first": 2259637.805612619,
+          "t_last": 2259646.062918748,
+          "t_end": 2259646.06314239,
+          "ttft_s": 0.3555662930011749,
+          "e2e_s": 8.613096063956618,
+          "decode_s": 8.25730612874031,
+          "tpot_ms": 8.071657994858564,
+          "prompt_tokens": 8192,
+          "completion_tokens": 1024,
+          "chunk_count": 334,
+          "sample_output": "250] Through careful operator fusion, persistent kernel scheduling, communication-computation overlap, and graph-level execution, inference latency can approach"
+        },
+        {
+          "t_start": 2259646.063573663,
+          "t_first": 2259646.419159445,
+          "t_last": 2259655.817529646,
+          "t_end": 2259655.817712407,
+          "ttft_s": 0.35558578185737133,
+          "e2e_s": 9.754138743970543,
+          "decode_s": 9.398370201233774,
+          "tpot_ms": 9.18706764538981,
+          "prompt_tokens": 8192,
+          "completion_tokens": 1024,
+          "chunk_count": 380,
+          "sample_output": " token dynamically routes to a sparse\n\n<think>\nThe user is asking me to analyze a technical document and continue writing in detail. Let me first analyze the co"
+        },
+        {
+          "t_start": 2259655.81813602,
+          "t_first": 2259656.210453295,
+          "t_last": 2259665.581944461,
+          "t_end": 2259665.582188732,
+          "ttft_s": 0.39231727505102754,
+          "e2e_s": 9.764052711892873,
+          "decode_s": 9.371491165831685,
+          "tpot_ms": 9.16079292847672,
+          "prompt_tokens": 8192,
+          "completion_tokens": 1024,
+          "chunk_count": 379,
+          "sample_output": " Through careful operator fusion\n\n<think>\nThe user is asking me to analyze a technical document and continue writing in detail. Let me first analyze the content"
+        }
+      ]
+    },
+    "prefill_16k": {
+      "num_runs": 3,
+      "prompt_tokens": 16384,
+      "completion_tokens": 1024,
+      "ttft_mean_s": 0.6309001704988381,
+      "ttft_median_s": 0.6230411087162793,
+      "ttft_min_s": 0.6065066209994256,
+      "ttft_max_s": 0.6631527817808092,
+      "ttft_all_s": [
+        0.6065066209994256,
+        0.6230411087162793,
+        0.6631527817808092
+      ],
+      "tpot_mean_ms": 8.575258332733448,
+      "tpot_median_ms": 8.4750526912423,
+      "e2e_mean_s": 9.403560585963229,
+      "decode_tok_s_mean": 116.84449643301387,
+      "metrics_delta": {
+        "vllm:spec_decode_num_drafts_total": 1059.0,
+        "vllm:prefix_cache_queries_total": 49152.0,
+        "vllm:generation_tokens_total": 3072.0,
+        "vllm:prompt_tokens_total": 49152.0,
+        "vllm:spec_decode_num_accepted_tokens_total": 2013.0,
+        "vllm:spec_decode_num_draft_tokens_total": 3177.0,
+        "vllm:prefix_cache_hits_total": 0.0,
+        "prefix_cache_hit_rate": 0.0,
+        "spec_decode_acceptance_rate": 0.6336166194523135,
+        "spec_decode_mean_tokens_per_step": 2.90084985835694
+      },
+      "runs": [
+        {
+          "t_start": 2259666.522007335,
+          "t_first": 2259667.128513956,
+          "t_last": 2259675.480122165,
+          "t_end": 2259675.480292966,
+          "ttft_s": 0.6065066209994256,
+          "e2e_s": 8.958285631146282,
+          "decode_s": 8.3516082088463,
+          "tpot_ms": 8.163839891345358,
+          "prompt_tokens": 16384,
+          "completion_tokens": 1024,
+          "chunk_count": 336,
+          "sample_output": " hybrid linear attention and sparse full attention architectures achieve efficient long-context scaling while maintaining strong reasoning accuracy across mathe"
+        },
+        {
+          "t_start": 2259675.480769689,
+          "t_first": 2259676.103810798,
+          "t_last": 2259685.399691509,
+          "t_end": 2259685.3998666,
+          "ttft_s": 0.6230411087162793,
+          "e2e_s": 9.91909691086039,
+          "decode_s": 9.295880711171776,
+          "tpot_ms": 9.086882415612685,
+          "prompt_tokens": 16384,
+          "completion_tokens": 1024,
+          "chunk_count": 375,
+          "sample_output": "批量解码阶段呈现出截然不同的计算与访存\n\n<think>\nThe user is asking me to analyze a technical document and continue writing in detail. Let me first analyze the content.\n\nThe docume"
+        },
+        {
+          "t_start": 2259685.400360803,
+          "t_first": 2259686.063513585,
+          "t_last": 2259694.733492488,
+          "t_end": 2259694.733660019,
+          "ttft_s": 0.6631527817808092,
+          "e2e_s": 9.333299215883017,
+          "decode_s": 8.669978903140873,
+          "tpot_ms": 8.4750526912423,
+          "prompt_tokens": 16384,
+          "completion_tokens": 1024,
+          "chunk_count": 350,
+          "sample_output": " sparse full attention architectures achieve efficient long-context scaling while maintaining strong reasoning accuracy across mathematical,\n\n<think>\nThe user i"
+        }
+      ]
+    },
+    "prefill_128k90": {
+      "num_runs": 3,
+      "prompt_tokens": 131072,
+      "completion_tokens": 1024,
+      "ttft_mean_s": 0.7692996729165316,
+      "ttft_median_s": 0.6745796459726989,
+      "ttft_min_s": 0.6590192341245711,
+      "ttft_max_s": 0.9743001386523247,
+      "ttft_all_s": [
+        0.9743001386523247,
+        0.6745796459726989,
+        0.6590192341245711
+      ],
+      "tpot_mean_ms": 7.639376709553901,
+      "tpot_median_ms": 7.025946117391334,
+      "e2e_mean_s": 8.584536037563035,
+      "decode_tok_s_mean": 134.12945961479437,
+      "metrics_delta": {
+        "vllm:spec_decode_num_drafts_total": 927.0,
+        "vllm:prefix_cache_queries_total": 393216.0,
+        "vllm:generation_tokens_total": 3072.0,
+        "vllm:prompt_tokens_total": 393216.0,
+        "vllm:spec_decode_num_accepted_tokens_total": 2146.0,
+        "vllm:spec_decode_num_draft_tokens_total": 2781.0,
+        "vllm:prefix_cache_hits_total": 355840.0,
+        "prefix_cache_hit_rate": 0.9049479166666666,
+        "spec_decode_acceptance_rate": 0.7716648687522474,
+        "spec_decode_mean_tokens_per_step": 3.314994606256742
+      },
+      "configured_prefix_len": 118784,
+      "configured_prefix_ratio": 0.90625,
+      "runs": [
+        {
+          "t_start": 2259700.740479986,
+          "t_first": 2259701.714780125,
+          "t_last": 2259708.902323003,
+          "t_end": 2259708.902490574,
+          "ttft_s": 0.9743001386523247,
+          "e2e_s": 8.162010587751865,
+          "decode_s": 7.187542878091335,
+          "tpot_ms": 7.025946117391334,
+          "prompt_tokens": 131072,
+          "completion_tokens": 1024,
+          "chunk_count": 285,
+          "sample_output": " memory to accelerate quantized W4A8 and W8A8 inference workloads. [Section 297] 现代大模型推理系统在长上下文预填充和批量解码阶段呈现出截然不同的计算与访存特征：预填充阶段以矩阵乘算力为主，而解码阶段则受限于权重与键值缓存的显存带宽。 [S"
+        },
+        {
+          "t_start": 2259708.904489877,
+          "t_first": 2259709.579069523,
+          "t_last": 2259716.25022305,
+          "t_end": 2259716.250383481,
+          "ttft_s": 0.6745796459726989,
+          "e2e_s": 7.345893603749573,
+          "decode_s": 6.671153526753187,
+          "tpot_ms": 6.5211666928183645,
+          "prompt_tokens": 131072,
+          "completion_tokens": 1024,
+          "chunk_count": 264,
+          "sample_output": "08] Huawei Ascend neural processing units combine high-throughput matrix multiplication cubes with programmable vector engines and high-bandwidth memory to acce"
+        },
+        {
+          "t_start": 2259716.252339854,
+          "t_first": 2259716.911359088,
+          "t_last": 2259726.497909805,
+          "t_end": 2259726.498043775,
+          "ttft_s": 0.6590192341245711,
+          "e2e_s": 10.245703921187669,
+          "decode_s": 9.5865507167764,
+          "tpot_ms": 9.371017318452004,
+          "prompt_tokens": 131072,
+          "completion_tokens": 1024,
+          "chunk_count": 381,
+          "sample_output": " to a sparse subset of expert feed-forward networks while a shared expert captures common linguistic patterns across layers. [Section 320] Huawei Ascend neural "
+        }
+      ]
+    },
+    "decode_bs16": {
+      "batch_size": 16,
+      "input_len": 1024,
+      "output_len": 512,
+      "iters": 3,
+      "aggregate_output_tok_s_mean": 1036.8200489280962,
+      "pure_decode_tok_s_mean": 1081.901457724276,
+      "steady_state_bs16_tok_s_mean": 1307.3205201817768,
+      "per_req_tpot_mean_ms": 12.304383149424924,
+      "bs_x_per_req_tok_s_mean": 1300.476568691184,
+      "mtp_mean_tokens_per_step": 2.756715902069891,
+      "runs": [
+        {
+          "iter": 1,
+          "batch_size": 16,
+          "input_len": 1024,
+          "output_len": 512,
+          "total_wall_s": 7.861514285206795,
+          "total_output_tokens": 8192,
+          "aggregate_output_tok_s": 1042.0384295955664,
+          "pure_decode_wall_s": 7.520961416885257,
+          "pure_decode_tok_s": 1087.0950596348123,
+          "overlap_window_s": 5.557413546834141,
+          "steady_state_bs16_tok_s": 1316.8783869379004,
+          "per_req_tpot_mean_ms": 12.155524846801987,
+          "per_req_decode_tok_s": 82.26711825307085,
+          "bs_x_per_req_tok_s": 1316.2738920491336,
+          "ttft_mean_s": 0.9156760793994181,
+          "ttft_max_s": 0.9868583180941641,
+          "metrics_delta": {
+            "vllm:spec_decode_num_drafts_total": 2945.0,
+            "vllm:prefix_cache_queries_total": 16384.0,
+            "vllm:generation_tokens_total": 8192.0,
+            "vllm:prompt_tokens_total": 16384.0,
+            "vllm:spec_decode_num_accepted_tokens_total": 5247.0,
+            "vllm:spec_decode_num_draft_tokens_total": 8835.0,
+            "vllm:prefix_cache_hits_total": 0.0,
+            "prefix_cache_hit_rate": 0.0,
+            "spec_decode_acceptance_rate": 0.5938879456706282,
+            "spec_decode_mean_tokens_per_step": 2.7816638370118847
+          }
+        },
+        {
+          "iter": 2,
+          "batch_size": 16,
+          "input_len": 1024,
+          "output_len": 512,
+          "total_wall_s": 7.846914340276271,
+          "total_output_tokens": 8192,
+          "aggregate_output_tok_s": 1043.9772431250447,
+          "pure_decode_wall_s": 7.50738681666553,
+          "pure_decode_tok_s": 1089.060707761884,
+          "overlap_window_s": 5.601470906753093,
+          "steady_state_bs16_tok_s": 1292.6171236827024,
+          "per_req_tpot_mean_ms": 12.453295960598634,
+          "per_req_decode_tok_s": 80.30002684943253,
+          "bs_x_per_req_tok_s": 1284.8004295909204,
+          "ttft_mean_s": 0.9170198096253444,
+          "ttft_max_s": 0.9919844521209598,
+          "metrics_delta": {
+            "vllm:spec_decode_num_drafts_total": 3015.0,
+            "vllm:prefix_cache_queries_total": 16384.0,
+            "vllm:generation_tokens_total": 8192.0,
+            "vllm:prompt_tokens_total": 16384.0,
+            "vllm:spec_decode_num_accepted_tokens_total": 5183.0,
+            "vllm:spec_decode_num_draft_tokens_total": 9045.0,
+            "vllm:prefix_cache_hits_total": 0.0,
+            "prefix_cache_hit_rate": 0.0,
+            "spec_decode_acceptance_rate": 0.5730237700386954,
+            "spec_decode_mean_tokens_per_step": 2.719071310116086
+          }
+        },
+        {
+          "iter": 3,
+          "batch_size": 16,
+          "input_len": 1024,
+          "output_len": 512,
+          "total_wall_s": 7.996529052965343,
+          "total_output_tokens": 8192,
+          "aggregate_output_tok_s": 1024.4444740636777,
+          "pure_decode_wall_s": 7.644346368033439,
+          "pure_decode_tok_s": 1069.5486057761316,
+          "overlap_window_s": 5.756509205792099,
+          "steady_state_bs16_tok_s": 1312.4660499247275,
+          "per_req_tpot_mean_ms": 12.30432864087415,
+          "per_req_decode_tok_s": 81.2722115270936,
+          "bs_x_per_req_tok_s": 1300.3553844334976,
+          "ttft_mean_s": 1.1969426036521327,
+          "ttft_max_s": 1.3181988159194589,
+          "metrics_delta": {
+            "vllm:spec_decode_num_drafts_total": 2962.0,
+            "vllm:prefix_cache_queries_total": 16384.0,
+            "vllm:generation_tokens_total": 8192.0,
+            "vllm:prompt_tokens_total": 16384.0,
+            "vllm:spec_decode_num_accepted_tokens_total": 5241.0,
+            "vllm:spec_decode_num_draft_tokens_total": 8886.0,
+            "vllm:prefix_cache_hits_total": 0.0,
+            "prefix_cache_hit_rate": 0.0,
+            "spec_decode_acceptance_rate": 0.5898041863605672,
+            "spec_decode_mean_tokens_per_step": 2.769412559081702
+          }
+        }
+      ]
+    }
+  },
+  "name": "final_reorg_c7_flash_tp8_sk1",
+  "git_rev": "cb2d78b46",
+  "accuracy_check": {
+    "first_tok_match": "5/5",
+    "prompts": [
+      {
+        "idx": 0,
+        "first_tok_match": true,
+        "char_prefix_match": 146,
+        "ref_chars": 146,
+        "gen_preview": "\n\n<think>\n\n</think>\n\nModern neural network accelerators (suc",
+        "ref_preview": "\n\n<think>\n\n</think>\n\nModern neural network accelerators (suc"
+      },
+      {
+        "idx": 1,
+        "first_tok_match": true,
+        "char_prefix_match": 100,
+        "ref_chars": 142,
+        "gen_preview": " The guide must cover the following sections in depth:\n\n1. *",
+        "ref_preview": " The guide must cover the following sections in depth:\n\n1. *"
+      },
+      {
+        "idx": 2,
+        "first_tok_match": true,
+        "char_prefix_match": 64,
+        "ref_chars": 170,
+        "gen_preview": "\n\n<think>\n\n</think>\n\nThe evolution of Transformer architectu",
+        "ref_preview": "\n\n<think>\n\n</think>\n\nThe evolution of Transformer architectu"
+      },
+      {
+        "idx": 3,
+        "first_tok_match": true,
+        "char_prefix_match": 5,
+        "ref_chars": 60,
+        "gen_preview": "\n\n1. 在长上下文预填充阶段，分析计算瓶颈与访存瓶颈的成因，并说明 FlashAttention 如何通过分块计算与在",
+        "ref_preview": "\n\n1. 长上下文预填充阶段：\n   - 分析其计算瓶颈（compute-bound）的成因，包括矩阵乘法的算术强度分析"
+      },
+      {
+        "idx": 4,
+        "first_tok_match": true,
+        "char_prefix_match": 167,
+        "ref_chars": 167,
+        "gen_preview": "\n\n<think>\n\n</think>\n\nHere is the proof for the infinitude of",
+        "ref_preview": "\n\n<think>\n\n</think>\n\nHere is the proof for the infinitude of"
+      }
+    ]
+  },
+  "cli_config": {
+    "tp": 8,
+    "dp": 1,
+    "max_num_batched_tokens": 16384,
+    "num_spec": 3,
+    "cpu_offload_ple": true,
+    "extra_env": []
+  }
+}

@@ -1,0 +1,90 @@
+{
+  "timestamp": "2026-12-13 18:44:39",
+  "base_url": "http://127.0.0.1:25570",
+  "model": "qwen38-flash-next-a3-pd",
+  "scenarios": {
+    "decode_bs16": {
+      "batch_size": 16,
+      "input_len": 1024,
+      "output_len": 512,
+      "iters": 3,
+      "aggregate_output_tok_s_mean": 1036.6621479912412,
+      "pure_decode_tok_s_mean": 1097.548492805139,
+      "steady_state_bs16_tok_s_mean": 1334.1234447411969,
+      "per_req_tpot_mean_ms": 11.924557724924465,
+      "bs_x_per_req_tok_s_mean": 1343.12238724018,
+      "mtp_mean_tokens_per_step": 1.0,
+      "runs": [
+        {
+          "iter": 1,
+          "batch_size": 16,
+          "input_len": 1024,
+          "output_len": 512,
+          "total_wall_s": 8.635839879047126,
+          "total_output_tokens": 8192,
+          "aggregate_output_tok_s": 948.6048971190398,
+          "pure_decode_wall_s": 8.22943121008575,
+          "pure_decode_tok_s": 993.5073021790053,
+          "overlap_window_s": 4.356516213621944,
+          "steady_state_bs16_tok_s": 1262.5352739529444,
+          "per_req_tpot_mean_ms": 12.465286794904102,
+          "per_req_decode_tok_s": 80.22278319411048,
+          "bs_x_per_req_tok_s": 1283.5645311057676,
+          "ttft_mean_s": 0.9189139141526539,
+          "ttft_max_s": 1.8944979473017156,
+          "metrics_delta": {
+            "prefix_cache_hit_rate": 0.0,
+            "spec_decode_acceptance_rate": 0.0,
+            "spec_decode_mean_tokens_per_step": 1.0
+          }
+        },
+        {
+          "iter": 2,
+          "batch_size": 16,
+          "input_len": 1024,
+          "output_len": 512,
+          "total_wall_s": 7.656632684636861,
+          "total_output_tokens": 8192,
+          "aggregate_output_tok_s": 1069.922031970707,
+          "pure_decode_wall_s": 7.153356829192489,
+          "pure_decode_tok_s": 1142.9598991391224,
+          "overlap_window_s": 5.019556593615562,
+          "steady_state_bs16_tok_s": 1373.791288262871,
+          "per_req_tpot_mean_ms": 11.632165704341697,
+          "per_req_decode_tok_s": 85.96851398246079,
+          "bs_x_per_req_tok_s": 1375.4962237193727,
+          "ttft_mean_s": 0.8703929097391665,
+          "ttft_max_s": 1.0638952632434666,
+          "metrics_delta": {
+            "prefix_cache_hit_rate": 0.0,
+            "spec_decode_acceptance_rate": 0.0,
+            "spec_decode_mean_tokens_per_step": 1.0
+          }
+        },
+        {
+          "iter": 3,
+          "batch_size": 16,
+          "input_len": 1024,
+          "output_len": 512,
+          "total_wall_s": 7.5055463700555265,
+          "total_output_tokens": 8192,
+          "aggregate_output_tok_s": 1091.4595148839771,
+          "pure_decode_wall_s": 7.071573789231479,
+          "pure_decode_tok_s": 1156.178277097289,
+          "overlap_window_s": 5.1190970302559435,
+          "steady_state_bs16_tok_s": 1366.0437720077753,
+          "per_req_tpot_mean_ms": 11.676220675527597,
+          "per_req_decode_tok_s": 85.64415043096248,
+          "bs_x_per_req_tok_s": 1370.3064068953997,
+          "ttft_mean_s": 0.791465733665973,
+          "ttft_max_s": 1.0623674117960036,
+          "metrics_delta": {
+            "prefix_cache_hit_rate": 0.0,
+            "spec_decode_acceptance_rate": 0.0,
+            "spec_decode_mean_tokens_per_step": 1.0
+          }
+        }
+      ]
+    }
+  }
+}
