@@ -115,7 +115,7 @@ def _run_fla_prefill(inputs, initial_state, chunk, checkpoint, states, cache_dty
     # Continue from the same rounded state that a prefix-cache hit restores.
     # The builder masks offsets for rows without a reserved cache page.
     if final.dtype != cache_dtype:
-        valid = checkpoint.checkpoint_offsets.view(-1, 1, 1, 1) > 0
+        valid = checkpoint.checkpoint_offsets.to(device=final.device).view(-1, 1, 1, 1) > 0
         states.copy_(torch.where(valid, final.to(cache_dtype).to(final.dtype), final))
     else:
         states.copy_(final)
@@ -131,8 +131,7 @@ def _run_fla_prefill(inputs, initial_state, chunk, checkpoint, states, cache_dty
         parts.append(prefix)
         if offset:
             parts.append(next(tails))
-    for i, row in enumerate(rows):
-        final[row].copy_(tail_final[i])
+    final[rows] = tail_final
     return torch.cat(parts, dim=1), final
 
 
