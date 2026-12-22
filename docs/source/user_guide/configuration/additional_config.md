@@ -553,7 +553,9 @@ Omitting `quant_dtype` selects MXFP8 on 950DT Products:
 
 Enable with `--additional-config '{"gdn_internal_prefill_checkpoints": true}'`.
 The option remains disabled by default pending numerical and performance
-qualification of the alternate prefill recurrence on supported NPUs.
+qualification of the alternate prefill recurrence. The current implementation
+is validated only on A2/A3. Other adaptor families, including A5, keep the
+existing prefill fallback even when the option is enabled.
 Requires prefix caching in align mode and vLLM with #60050. The optimization is
 experimental. Eligible GDN layers require BF16,
 K=V=128, PCP=1 and no ubatching. The upstream all-layer capability check preserves split

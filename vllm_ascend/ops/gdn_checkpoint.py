@@ -24,6 +24,9 @@ def _supports_checkpoint_boundary_policy(config) -> bool:
 def initialize_gdn_checkpoints(layer) -> None:
     if not get_ascend_config().gdn_internal_prefill_checkpoints:
         return
+    # The checkpoint path is validated on the standard A2/A3 adaptor only.
+    if get_current_hardware_profile().device_adaptor_family != DeviceAdaptorFamily.STANDARD:
+        return
     # Do not advertise unsupported layers: the upstream all-layer capability
     # check keeps the scheduler's split fallback when any layer cannot export.
     config = layer.vllm_config

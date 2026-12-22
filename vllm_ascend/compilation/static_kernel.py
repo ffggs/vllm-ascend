@@ -14,6 +14,7 @@ from vllm.config.compilation import CUDAGraphMode
 from vllm.distributed.parallel_state import get_node_count
 
 from vllm_ascend.ascend_config import AscendCompilationConfig, get_ascend_config
+from vllm_ascend.device.hardware_profile import DeviceAdaptorFamily, get_current_hardware_profile
 
 logger = logging.getLogger(__name__)
 
@@ -65,7 +66,10 @@ def initialize_static_kernel_runtime(vllm_config: VllmConfig, *, capture: bool =
     from npugraph_ex._acl_concrete_graph.static_kernel import _set_static_kernel_blacklist
 
     blacklist = list(STATIC_KERNEL_BLACKLIST)
-    if get_ascend_config().gdn_internal_prefill_checkpoints:
+    if (
+        get_ascend_config().gdn_internal_prefill_checkpoints
+        and get_current_hardware_profile().device_adaptor_family == DeviceAdaptorFamily.STANDARD
+    ):
         # Keep the native kernels for variable-length checkpoint segments.
         blacklist.extend(
             (

@@ -2285,8 +2285,6 @@ class A5DeviceAdaptor(BaseDeviceAdaptor):
         scale: float,
         prebuilt_meta,
         fused_fwd,
-        *,
-        disable_recompute: bool = False,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Run the A5 arch35 FLA NPU GDN prefill kernel."""
         use_chunk32 = get_current_hardware_profile().supports(HardwareCapability.FLA_GDN_PREFILL_CHUNK32)
@@ -2321,7 +2319,7 @@ class A5DeviceAdaptor(BaseDeviceAdaptor):
             raise ValueError("A5 chunk32 prefill requires prebuilt chunk32 metadata")
         # Preserve the existing chunk64 contract, including preprocessed beta.
         use_exp2 = not use_chunk32
-        disable_recompute = disable_recompute or not use_chunk32
+        disable_recompute = not use_chunk32
         output, final_state, *_ = fused_fwd(
             q,
             k,

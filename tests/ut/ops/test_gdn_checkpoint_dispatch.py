@@ -7,6 +7,8 @@ from unittest.mock import Mock
 import pytest
 import torch
 
+from vllm_ascend.device.hardware import AscendDeviceType
+from vllm_ascend.device.hardware_profile import get_hardware_profile
 from vllm_ascend.ops import gdn_checkpoint
 from vllm_ascend.ops.triton.fla import chunk
 
@@ -133,6 +135,30 @@ def test_initialize_gdn_checkpoints(monkeypatch):
     assert layer._ascend_internal_checkpoint_enabled
     assert layer._checkpoint_alignment == 64
     assert layer._checkpoint_exporter.state_len == 3
+
+
+def test_initialize_gdn_checkpoints_skips_nonstandard_adaptor(monkeypatch):
+    config = SimpleNamespace(gdn_internal_prefill_checkpoints=True)
+    monkeypatch.setattr(gdn_checkpoint, "get_ascend_config", lambda: config)
+    monkeypatch.setattr(
+        gdn_checkpoint,
+        "get_current_hardware_profile",
+        lambda: get_hardware_profile(AscendDeviceType.A5),
+    )
+    layer = torch.nn.Module()
+    layer.vllm_config = SimpleNamespace(
+        cache_config=SimpleNamespace(enable_prefix_caching=True),
+        parallel_config=SimpleNamespace(prefill_context_parallel_size=1, use_ubatching=False),
+        model_config=SimpleNamespace(dtype=torch.bfloat16),
+        scheduler_config=SimpleNamespace(max_num_batched_tokens=4096),
+        kv_transfer_config=None,
+    )
+    layer.head_k_dim = layer.head_v_dim = 128
+    layer.conv_kernel_size = 4
+
+    gdn_checkpoint.initialize_gdn_checkpoints(layer)
+
+    assert not getattr(layer, "_ascend_internal_checkpoint_enabled", False)
 
 
 @pytest.mark.parametrize("offsets", [[64], [64, 0, 128]])
