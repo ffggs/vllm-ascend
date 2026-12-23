@@ -1994,6 +1994,22 @@ def _setup_worker_and_scheduler(
                 "vllm_ascend.core.batch_job_aware_scheduler.BatchJobAwareScheduler"
             )
 
+    if (
+        ascend_config.gdn_internal_prefill_checkpoints
+        and vllm_config.scheduler_config.scheduler_cls is None
+        and vllm_config.diffusion_config is None
+        and not scheduler_config.enable_balance_scheduling
+        and vllm_config.kv_transfer_config is None
+        and vllm_config.cache_config.enable_prefix_caching
+        and vllm_config.cache_config.prefix_cache_retention_interval == 0
+        and parallel_config.prefill_context_parallel_size == 1
+        and parallel_config.decode_context_parallel_size == 1
+        and not parallel_config.use_ubatching
+        and get_current_hardware_profile().device_adaptor_family == DeviceAdaptorFamily.STANDARD
+    ):
+        name = "AsyncGDNScheduler" if vllm_config.scheduler_config.async_scheduling else "GDNScheduler"
+        vllm_config.scheduler_config.scheduler_cls = f"vllm_ascend.core.gdn_scheduler.{name}"
+
     _downgrade_swa_bounded_replay(vllm_config, ascend_config)
 
 

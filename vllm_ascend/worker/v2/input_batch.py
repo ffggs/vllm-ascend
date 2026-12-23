@@ -34,6 +34,7 @@ if not vllm_version_is("0.35.0"):
 
 
 class _MambaPrefillCheckpointFields(TypedDict, total=False):
+    legacy_mamba_checkpoints: dict[int, dict[int, tuple[int, int]]]
     mamba_prefill_checkpoints: dict[int, dict[int, tuple[int, int]]] | None
 
 
@@ -41,7 +42,16 @@ def mamba_prefill_checkpoint_fields(
     scheduler_output: SchedulerOutput, req_ids: Sequence[str]
 ) -> _MambaPrefillCheckpointFields:
     if vllm_version_is("0.35.0"):
-        return {}
+        plan = getattr(scheduler_output, "legacy_mamba_checkpoints", None)
+        if plan is None:
+            return {}
+        rows = {req_id: row for row, req_id in enumerate(req_ids)}
+        return {
+            "legacy_mamba_checkpoints": {
+                group: {rows[req_id]: entry for req_id, entry in entries.items() if req_id in rows}
+                for group, entries in plan.items()
+            }
+        }
     checkpoints = align_mamba_prefill_checkpoints(scheduler_output.mamba_prefill_checkpoints, req_ids)
     return {"mamba_prefill_checkpoints": checkpoints}
 
@@ -102,6 +112,7 @@ class AscendInputBatch(InputBatch):
     # attn_state is used to build attention metadata.
     attn_state: AscendAttentionState | None = None
     is_dummy: bool = False
+    legacy_mamba_checkpoints: dict[int, dict[int, tuple[int, int]]] | None = None
 
     @classmethod
     def make_dummy(

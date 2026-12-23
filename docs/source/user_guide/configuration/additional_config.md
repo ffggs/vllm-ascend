@@ -564,6 +564,18 @@ KV transfer configurations and legacy EAGLE/MTP block dropping without
 lookahead hashes fall back to existing prefill scheduling: the scheduler and
 worker cannot safely assume the same internal checkpoint boundary in these modes.
 
+With sparse retention (`--prefix-cache-retention-interval 0`) and a prefix
+match unit smaller than the physical block, the default sync and async
+schedulers can advance intermediate chunks on the prefix hash grid. They
+round the available token budget down to that grid. For example, a request
+with 117760 cached tokens, 131123 prompt tokens, a 128-token match unit,
+1664-token blocks and an 8192-token budget takes two steps of 8192 and 5171
+tokens. The last step can save the state at token 131072 internally.
+This example assumes no competing requests or shared-prefix junctions.
+The scheduler preserves mandatory stops, the last cacheable physical
+boundary and vLLM's handling of remote hits and replay. This optimization
+requires DCP=1 and leaves explicitly selected schedulers in place.
+
 Checkpoint-bearing prefill uses the existing Triton recurrence instead of the
 AscendC FwdH implementation to export only selected FP32 chunk-start states.
 Convolution history and recurrent state are written through the shared upstream

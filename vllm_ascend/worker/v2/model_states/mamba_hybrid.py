@@ -95,6 +95,17 @@ def _partition_gdn_groups(attn_groups: list[list[AttentionGroup]]):
 
 
 @dataclass
+class _LegacyMambaHybridAttnMetadata(MambaHybridAttnMetadata):
+    legacy_mamba_checkpoints: dict[int, dict[int, tuple[int, int]]] | None = None
+
+    def get_extra_common_attn_kwargs(self, kv_cache_group_id: int, num_reqs: int) -> dict[str, Any]:
+        kwargs = super().get_extra_common_attn_kwargs(kv_cache_group_id, num_reqs)
+        if self.legacy_mamba_checkpoints is not None:
+            kwargs["legacy_mamba_checkpoints"] = self.legacy_mamba_checkpoints.get(kv_cache_group_id, {})
+        return kwargs
+
+
+@dataclass
 class _LayerwiseMambaCopyState:
     """Per-step bookkeeping for the deferred mamba align pre-copy.
 
@@ -600,12 +611,15 @@ class AscendMambaHybridModelState(MambaHybridModelState, AscendModelState):
                 for group_idx, builder in aligned_builders:
                     builder.mamba_aligned_state_indices = index_views[group_idx]
 
-        model_specific_metadata = MambaHybridAttnMetadata(
+        metadata_cls = _LegacyMambaHybridAttnMetadata if vllm_version_is("0.35.0") else MambaHybridAttnMetadata
+        model_specific_metadata = metadata_cls(
             is_prefilling=is_prefilling,
             num_accepted_tokens=num_accepted_tokens,
             num_decode_draft_tokens_cpu=num_decode_draft_tokens_cpu,
         )
-        if not vllm_version_is("0.35.0"):
+        if isinstance(model_specific_metadata, _LegacyMambaHybridAttnMetadata):
+            model_specific_metadata.legacy_mamba_checkpoints = input_batch.legacy_mamba_checkpoints
+        else:
             model_specific_metadata.mamba_prefill_checkpoints = input_batch.mamba_prefill_checkpoints
         # Varlen graphs capture evenly split dummy rows (possibly one token
         # each), but must allow the descriptor's full K+1 replay query bound.

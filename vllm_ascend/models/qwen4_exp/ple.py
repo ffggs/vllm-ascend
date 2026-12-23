@@ -41,6 +41,7 @@ from vllm_ascend.ops.triton_ple import (
     ple_conv_prefill,
     ple_conv_spec,
 )
+from vllm_ascend.utils import vllm_version_is
 
 
 class _AscendPLECheckpointExporter(MambaPrefillCheckpointExporter):
@@ -346,6 +347,12 @@ class AscendPLEMetadataBuilder(PleShortConvAttentionMetadataBuilder):
             vllm_config.cache_config.use_replayssm = False
             vllm_config.cache_config.use_kda_recoverssm = False
         super().__init__(kv_cache_spec, layer_names, vllm_config, device)
+        if self.checkpoint_alignment is not None and vllm_version_is("0.35.0"):
+            from vllm_ascend.attention.mamba_checkpoint import LegacyMambaCheckpointBuilder
+
+            self.checkpoint_builder = LegacyMambaCheckpointBuilder(
+                vllm_config, kv_cache_spec, self.checkpoint_alignment
+            )
 
 
 class AscendPLEBackend(PleShortConvAttentionBackend):

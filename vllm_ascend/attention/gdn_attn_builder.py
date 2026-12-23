@@ -437,6 +437,12 @@ class AscendGDNAttentionMetadataBuilder(GDNAttentionMetadataBuilder):
         super().__init__(kv_cache_spec, layer_names, vllm_config, device)
         context = getattr(vllm_config.compilation_config, "static_forward_context", {}) or {}
         self._ascend_gdn_checkpoints = self.checkpoint_alignment is not None
+        if self.checkpoint_alignment is not None and vllm_version_is("0.35.0"):
+            from vllm_ascend.attention.mamba_checkpoint import LegacyMambaCheckpointBuilder
+
+            self.checkpoint_builder = LegacyMambaCheckpointBuilder(
+                vllm_config, kv_cache_spec, self.checkpoint_alignment
+            )
         if self._ascend_gdn_checkpoints and (
             not layer_names
             or not all(getattr(context.get(name), "_ascend_internal_checkpoint_enabled", False) for name in layer_names)
