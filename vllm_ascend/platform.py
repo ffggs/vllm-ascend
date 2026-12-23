@@ -58,6 +58,7 @@ from vllm_ascend.utils import (
     FP8_METHOD,
     dsv4_skips_indexer_topk,
     get_dsv4_compress_ratio,
+    get_gdn_scheduler_cls,
     bootstrap_custom_op_env,
     bootstrap_flashinfer_op_env,
     check_kv_extra_config,
@@ -1999,16 +2000,9 @@ def _setup_worker_and_scheduler(
         and vllm_config.scheduler_config.scheduler_cls is None
         and vllm_config.diffusion_config is None
         and not scheduler_config.enable_balance_scheduling
-        and vllm_config.kv_transfer_config is None
-        and vllm_config.cache_config.enable_prefix_caching
-        and vllm_config.cache_config.prefix_cache_retention_interval == 0
-        and parallel_config.prefill_context_parallel_size == 1
-        and parallel_config.decode_context_parallel_size == 1
-        and not parallel_config.use_ubatching
         and get_current_hardware_profile().device_adaptor_family == DeviceAdaptorFamily.STANDARD
     ):
-        name = "AsyncGDNScheduler" if vllm_config.scheduler_config.async_scheduling else "GDNScheduler"
-        vllm_config.scheduler_config.scheduler_cls = f"vllm_ascend.core.gdn_scheduler.{name}"
+        vllm_config.scheduler_config.scheduler_cls = get_gdn_scheduler_cls(vllm_config)
 
     _downgrade_swa_bounded_replay(vllm_config, ascend_config)
 

@@ -560,9 +560,19 @@ Requires prefix caching in align mode and vLLM with #60050. The optimization is
 experimental. Eligible GDN layers require BF16,
 K=V=128, PCP=1 and no ubatching. The upstream all-layer capability check preserves split
 prefill when another recurrent layer cannot export checkpoints.
-KV transfer configurations and legacy EAGLE/MTP block dropping without
-lookahead hashes fall back to existing prefill scheduling: the scheduler and
-worker cannot safely assume the same internal checkpoint boundary in these modes.
+For disaggregated prefill and decode, enable the option on the eager
+`MooncakeConnectorV2` producer only. Use the non-pooled pull configuration
+with `kv_role` set to `kv_producer` and only the `prefill` and `decode`
+topologies in `kv_connector_extra_config`. This path requires the default
+scheduler, sparse retention and PCP=DCP=1. Consumers, pooled and layerwise
+transfers, and other connectors keep their existing scheduling.
+
+The producer excludes the final token that the decoder will replay before
+looking up the prefix. It retains the reusable checkpoint locally and
+publishes one terminal state page per GDN or PLE group. The decoder can
+load that page with its usual pull connector. MTP scratch pages remain
+local. For a producer endpoint of 131123 tokens and a reusable prefix of
+131072 tokens, the transferred state includes the last 51 tokens.
 
 With sparse retention (`--prefix-cache-retention-interval 0`) and a prefix
 match unit smaller than the physical block, the default sync and async

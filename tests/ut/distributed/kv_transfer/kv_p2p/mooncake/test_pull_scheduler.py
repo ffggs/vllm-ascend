@@ -41,6 +41,7 @@ from vllm_ascend.distributed.kv_transfer.kv_p2p.mooncake.pull_scheduler import (
     MooncakeSchedulerSendingThread,
 )
 from vllm_ascend.distributed.kv_transfer.kv_p2p.mooncake.utils import truncate_request_for_prefill
+from vllm_ascend.utils import get_gdn_scheduler_cls
 
 from .helpers import (
     make_blocks,
@@ -740,6 +741,74 @@ def test_request_finished_does_not_ack_prefill_already_queued_for_workers() -> N
     assert (delay_free, params) == (False, None)
     scheduler._recving_thread.add_request.assert_not_called()
     assert scheduler._reqs_need_recv["request-d"][3] == 16
+
+
+def make_checkpoint_producer():
+    scheduler = make_pull_scheduler()
+    scheduler.ascend_config.gdn_internal_prefill_checkpoints = True
+    scheduler.vllm_config = SimpleNamespace(
+        cache_config=SimpleNamespace(enable_prefix_caching=True, prefix_cache_retention_interval=0),
+        parallel_config=SimpleNamespace(
+            prefill_context_parallel_size=1, decode_context_parallel_size=1, use_ubatching=False
+        ),
+        model_config=SimpleNamespace(enforce_eager=True),
+        scheduler_config=SimpleNamespace(async_scheduling=False, scheduler_cls=None),
+        kv_transfer_config=SimpleNamespace(
+            kv_connector="MooncakeConnectorV2",
+            kv_role="kv_producer",
+            kv_connector_extra_config={"prefill": {"tp_size": 4}, "decode": {"tp_size": 2}},
+        ),
+    )
+    scheduler.vllm_config.scheduler_config.scheduler_cls = get_gdn_scheduler_cls(scheduler.vllm_config)
+    return scheduler
+
+
+@pytest.mark.parametrize("speculative_blocks", [0, 3])
+@pytest.mark.parametrize("prompt_len", [129792, 131123])
+def test_checkpoint_producer_exposes_only_terminal_state(prompt_len, speculative_blocks):
+    scheduler = make_checkpoint_producer()
+    scheduler._sending_thread = MagicMock()
+    state = replace(
+        make_mamba_spec(block_size=1664),
+        mamba_cache_mode="align",
+        num_prefill_checkpoint_blocks=1,
+        num_speculative_blocks=speculative_blocks,
+    )
+    scheduler.group_block_size = [1664, 1664, 1664]
+    scheduler.group_unique_specs = [[make_full_spec(block_size=1664)], [state], [state]]
+    request = make_request(
+        prompt_token_ids=[1] * prompt_len,
+        num_prompt_tokens=prompt_len,
+        status=RequestStatus.FINISHED_LENGTH_CAPPED,
+        kv_transfer_params={"do_remote_decode": True},
+    )
+    prompt_blocks = (prompt_len + 1663) // 1664
+    attention = list(range(100, 100 + prompt_blocks))
+    # The penultimate column contains a local checkpoint on vLLM 0.35.0.
+    # With detached checkpoints the same column may be a placeholder.
+    prefix = [0] * (prompt_blocks - 2)
+    drafts = list(range(300, 300 + speculative_blocks))
+    blocks = (attention + drafts, prefix + [41, 42] + drafts, prefix + [0, 52] + drafts)
+    delay_free, params = scheduler.request_finished(request, blocks)
+
+    assert delay_free and params is not None
+    assert params["remote_num_prompt_tokens"] == prompt_len
+    assert params["remote_block_ids"] == (attention, [42], [52])
+    scheduler._sending_thread.add_delayed_request.assert_called_once_with(request.request_id)
+
+
+@pytest.mark.parametrize("blocks", [[41, 0, 43], [41, 43]])
+def test_checkpoint_producer_rejects_missing_terminal_state(blocks):
+    scheduler = make_checkpoint_producer()
+    scheduler.group_unique_specs = [
+        [
+            replace(
+                make_mamba_spec(), mamba_cache_mode="align", num_prefill_checkpoint_blocks=1, num_speculative_blocks=1
+            )
+        ]
+    ]
+    with pytest.raises(ValueError, match="Missing Mooncake prompt state"):
+        scheduler._get_transfer_block_ids((blocks,), prompt_len=32)
 
 
 def test_request_finished_delays_blocks_and_builds_remote_params() -> None:

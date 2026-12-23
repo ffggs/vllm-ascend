@@ -16,6 +16,7 @@ from vllm.distributed.kv_transfer.kv_connector.v1.base import (
 from vllm.logger import logger
 from vllm.utils.math_utils import cdiv
 from vllm.utils.network_utils import get_ip, make_zmq_path
+from vllm.v1.attention.backends.utils import NULL_BLOCK_ID
 from vllm.v1.core.sched.output import SchedulerOutput
 from vllm.v1.kv_cache_interface import MambaSpec
 from vllm.v1.outputs import KVConnectorOutput
@@ -27,6 +28,7 @@ from vllm_ascend.ascend_config import (
     init_ascend_config,
 )
 from vllm_ascend.core.kv_cache_compat import (
+    LegacyMambaSpec,
     SlidingWindowSpec,
     UniformTypeKVCacheSpecs,
     get_group_layout,
@@ -44,6 +46,7 @@ from vllm_ascend.distributed.kv_transfer.kv_p2p.mooncake.utils import (
     truncate_request_for_prefill,
     zmq_ctx,
 )
+from vllm_ascend.utils import is_gdn_checkpoint_producer
 
 if TYPE_CHECKING:
     from vllm.v1.core.kv_cache_manager import KVCacheBlocks
@@ -507,7 +510,8 @@ class MooncakeBaseConnectorScheduler:
 
         SWA groups retain only their window suffix, including null slots and an
         unaligned boundary page. Circular groups keep their single state page.
-        Mamba groups only remove speculative tail blocks.
+        Checkpoint-enabled GDN and PLE groups publish only the terminal
+        state. Other Mamba groups remove speculative tail blocks.
         """
         if not block_ids:
             return block_ids
@@ -530,7 +534,27 @@ class MooncakeBaseConnectorScheduler:
                 num_speculative_blocks = max(
                     spec.num_speculative_blocks for spec in group_specs if isinstance(spec, MambaSpec)
                 )
-                transfer_block_ids.append(blocks[:-num_speculative_blocks] if num_speculative_blocks else blocks)
+                if (
+                    any(
+                        isinstance(spec, LegacyMambaSpec)
+                        and spec.mamba_cache_mode == "align"
+                        and spec.num_prefill_checkpoint_blocks > 0
+                        for spec in group_specs
+                    )
+                    and self.ascend_config.gdn_internal_prefill_checkpoints
+                    and is_gdn_checkpoint_producer(self.vllm_config)
+                ):
+                    # P has already removed the token replayed by D. Earlier
+                    # columns may hold a local prefix checkpoint or a null page.
+                    # D reads the last published page for each state group.
+                    index = cdiv(prompt_len, block_size) - 1
+                    if not 0 <= index < len(blocks) - num_speculative_blocks or blocks[index] == NULL_BLOCK_ID:
+                        raise ValueError(
+                            f"Missing Mooncake prompt state for {prompt_len} tokens with block size {block_size}"
+                        )
+                    transfer_block_ids.append([blocks[index]])
+                else:
+                    transfer_block_ids.append(blocks[:-num_speculative_blocks] if num_speculative_blocks else blocks)
             else:
                 # Indexer CP shards storage within a logical block. Only
                 # ordinary DCP multiplies the scheduler block's token span.

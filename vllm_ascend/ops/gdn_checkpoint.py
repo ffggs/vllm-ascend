@@ -11,14 +11,15 @@ from vllm_ascend.ascend_config import get_ascend_config
 from vllm_ascend.device.device_op import DeviceOperator
 from vllm_ascend.device.hardware_profile import DeviceAdaptorFamily, HardwareCapability, get_current_hardware_profile
 from vllm_ascend.ops.triton.fla.chunk import chunk_gated_delta_rule_checkpoint
-from vllm_ascend.utils import get_mamba_cache_mode
+from vllm_ascend.utils import get_mamba_cache_mode, is_gdn_checkpoint_producer
 
 GDN_CHECKPOINT_ALIGNMENT = 64
 
 
 def _supports_checkpoint_boundary_policy(config) -> bool:
-    # Connector split rules can diverge from the upstream checkpoint planner.
-    return config.kv_transfer_config is None
+    # Keep local checkpoint export independent of the intermediate chunk policy.
+    # A PD producer also needs the scheduler's per-step reservation contract.
+    return config.kv_transfer_config is None or is_gdn_checkpoint_producer(config)
 
 
 def initialize_gdn_checkpoints(layer) -> None:
@@ -40,7 +41,7 @@ def initialize_gdn_checkpoints(layer) -> None:
     ):
         return
     if not _supports_checkpoint_boundary_policy(config):
-        logger.warning_once("GDN internal prefill checkpoints use existing prefill scheduling with KV transfer.")
+        logger.warning_once("GDN internal prefill checkpoints are disabled for this KV transfer configuration.")
         return
     from vllm.model_executor.layers.mamba.checkpoint import MambaPrefillCheckpointExporter
 

@@ -11,6 +11,7 @@ from vllm_ascend.device.hardware import AscendDeviceType
 from vllm_ascend.device.hardware_profile import get_hardware_profile
 from vllm_ascend.ops import gdn_checkpoint
 from vllm_ascend.ops.triton.fla import chunk
+from vllm_ascend.utils import get_gdn_scheduler_cls
 
 
 def chunk_metadata():
@@ -96,37 +97,63 @@ def test_checkpoint_export_uses_metadata_and_cache_dtype(monkeypatch, creates_ch
         assert layer._checkpoint_exporter.export.call_args.kwargs["raw_qkv"] is raw
 
 
+def producer_config():
+    return SimpleNamespace(
+        cache_config=SimpleNamespace(enable_prefix_caching=True, prefix_cache_retention_interval=0),
+        parallel_config=SimpleNamespace(
+            prefill_context_parallel_size=1, decode_context_parallel_size=1, use_ubatching=False
+        ),
+        model_config=SimpleNamespace(dtype=torch.bfloat16, enforce_eager=True),
+        scheduler_config=SimpleNamespace(max_num_batched_tokens=4096, async_scheduling=True, scheduler_cls=None),
+        kv_transfer_config=SimpleNamespace(
+            kv_connector="MooncakeConnectorV2",
+            kv_role="kv_producer",
+            kv_connector_extra_config={"prefill": {"tp_size": 4, "pp_size": 2}, "decode": {"tp_size": 2}},
+        ),
+    )
+
+
 @pytest.mark.parametrize(
-    "transfer,drop,lookahead,expected",
+    "section,field,value",
     [
-        (False, None, 0, True),
-        (False, False, 0, True),
-        (False, True, 1, True),
-        (False, True, 0, False),
-        (True, None, 0, False),
-        (True, True, 1, False),
+        ("kv_transfer_config", "kv_connector", "MultiConnector"),
+        ("kv_transfer_config", "kv_role", "kv_consumer"),
+        ("kv_transfer_config", "kv_role", "kv_both"),
+        ("kv_transfer_config", "kv_connector_extra_config", {"prefill": {}, "decode": {}, "pool": {}}),
+        ("kv_transfer_config", "kv_connector_extra_config", {"prefill": {}, "decode": {}, "use_layerwise": True}),
+        ("kv_transfer_config", "kv_connector_extra_config", {}),
+        ("model_config", "enforce_eager", False),
+        ("cache_config", "enable_prefix_caching", False),
+        ("cache_config", "prefix_cache_retention_interval", None),
+        ("cache_config", "prefix_cache_retention_interval", 1664),
+        ("parallel_config", "decode_context_parallel_size", 2),
+        ("parallel_config", "prefill_context_parallel_size", 2),
+        ("parallel_config", "use_ubatching", True),
+        ("scheduler_config", "scheduler_cls", "custom.Scheduler"),
     ],
 )
-def test_boundary_policy(transfer, drop, lookahead, expected):
-    config = SimpleNamespace(
-        kv_transfer_config=object() if transfer else None,
-        speculative_config=None if drop is None else SimpleNamespace(use_eagle_block_drop=lambda: drop),
-        num_hash_lookahead_tokens=lookahead,
-    )
-    assert gdn_checkpoint._supports_checkpoint_boundary_policy(config) is not transfer
+def test_unsupported_pd_keeps_split_prefill(section, field, value):
+    config = producer_config()
+    config.scheduler_config.scheduler_cls = get_gdn_scheduler_cls(config)
+    setattr(getattr(config, section), field, value)
+    assert get_gdn_scheduler_cls(config) is None
+    assert not gdn_checkpoint._supports_checkpoint_boundary_policy(config)
 
 
-def test_initialize_gdn_checkpoints(monkeypatch):
+@pytest.mark.parametrize("producer", [False, True])
+def test_initialize_gdn_checkpoints(monkeypatch, producer):
     config = SimpleNamespace(gdn_internal_prefill_checkpoints=True)
     monkeypatch.setattr(gdn_checkpoint, "get_ascend_config", lambda: config)
-    layer = torch.nn.Module()
-    layer.vllm_config = SimpleNamespace(
-        cache_config=SimpleNamespace(enable_prefix_caching=True),
-        parallel_config=SimpleNamespace(prefill_context_parallel_size=1, use_ubatching=False),
-        model_config=SimpleNamespace(dtype=torch.bfloat16),
-        scheduler_config=SimpleNamespace(max_num_batched_tokens=4096),
-        kv_transfer_config=None,
+    monkeypatch.setattr(
+        gdn_checkpoint, "get_current_hardware_profile", lambda: get_hardware_profile(AscendDeviceType.A2)
     )
+    layer = torch.nn.Module()
+    layer.vllm_config = producer_config()
+    if producer:
+        assert not gdn_checkpoint._supports_checkpoint_boundary_policy(layer.vllm_config)
+        layer.vllm_config.scheduler_config.scheduler_cls = get_gdn_scheduler_cls(layer.vllm_config)
+    else:
+        layer.vllm_config.kv_transfer_config = None
     layer.head_k_dim = layer.head_v_dim = 128
     layer.conv_kernel_size = 4
 

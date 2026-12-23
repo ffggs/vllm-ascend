@@ -1052,6 +1052,47 @@ def get_mamba_cache_mode(cache_config: CacheConfig) -> str:
     return "align" if cache_config.enable_prefix_caching else "none"
 
 
+def get_gdn_scheduler_cls(vllm_config: VllmConfig) -> str | None:
+    """Select budget-based GDN prefill only where cache and transfer boundaries agree."""
+    transfer = vllm_config.kv_transfer_config
+    if transfer is not None:
+        # Limit PD to the non-pooled pull producer. Its prefix lookup and
+        # final state transfer share the same truncated prompt endpoint.
+        if (
+            transfer.kv_connector != "MooncakeConnectorV2"
+            or transfer.kv_role != "kv_producer"
+            or set(transfer.kv_connector_extra_config or {}) != {"prefill", "decode"}
+            or not vllm_config.model_config.enforce_eager
+        ):
+            return None
+
+    parallel = vllm_config.parallel_config
+    cache = vllm_config.cache_config
+    if (
+        not cache.enable_prefix_caching
+        or cache.prefix_cache_retention_interval != 0
+        or parallel.prefill_context_parallel_size != 1
+        or parallel.decode_context_parallel_size != 1
+        or parallel.use_ubatching
+    ):
+        return None
+
+    scheduler = vllm_config.scheduler_config
+    name = "AsyncGDNScheduler" if scheduler.async_scheduling else "GDNScheduler"
+    path = f"vllm_ascend.core.gdn_scheduler.{name}"
+    # The platform selects the scheduler before worker layers are built.
+    # Preserve explicit policies and recognize our own selection on the worker.
+    return path if scheduler.scheduler_cls in (None, path) else None
+
+
+def is_gdn_checkpoint_producer(vllm_config: VllmConfig) -> bool:
+    """Require the same reservation-aware scheduler on the producer and worker."""
+    if vllm_config.kv_transfer_config is None:
+        return False
+    selected = vllm_config.scheduler_config.scheduler_cls
+    return selected is not None and selected == get_gdn_scheduler_cls(vllm_config)
+
+
 def get_kv_cache_tensor_layers(kv_cache_tensor) -> list[str]:
     """Layer names covered by a KVCacheTensor.
 
