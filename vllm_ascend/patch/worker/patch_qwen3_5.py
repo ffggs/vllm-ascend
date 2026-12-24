@@ -41,6 +41,7 @@ from vllm_ascend.attention.gdn import AscendGatedDeltaNetAttention, initialize_p
 from vllm_ascend.device.hardware_profile import HardwareCapability, get_current_hardware_profile
 from vllm_ascend.models.common.ops.fused_norm_quant import maybe_fused_add_norm_quant
 from vllm_ascend.models.common.ops.sequence_parallel import sp_all_gather, sp_reduce_scatter
+from vllm_ascend.ops.layernorm import AscendGemmaRMSNorm
 from vllm_ascend.models.qwen_gdn_recoverssm import (
     _uses_gdn_recoverssm,
     gdn_mamba_state_dtype_from_config,
@@ -141,26 +142,55 @@ class AscendQwen3NextAttention(Qwen3NextAttention):
             # MRV2 MTP uses 1D text positions; the fused kernel reads three planes.
             if positions.ndim == 1:
                 positions = positions.unsqueeze(0).expand(3, -1)
-            cos_sin = self.rotary_emb.cos_sin_cache[positions]
-            if cos_sin.device != qkv.device:
-                cos_sin = cos_sin.to(qkv.device)
-            if cos_sin.dtype != qkv.dtype:
-                cos_sin = cos_sin.to(qkv.dtype)
+            cos_sin_cache = getattr(self.rotary_emb, "_ascend_cos_sin_bf16", self.rotary_emb.cos_sin_cache)
+            if (
+                qkv.dtype == torch.bfloat16
+                and cos_sin_cache.ndim == 2
+                and cos_sin_cache.shape[0] > 0
+                and cos_sin_cache.shape[1] == self.rotary_emb.rotary_dim
+                and cos_sin_cache.stride(1) == 1
+                and cos_sin_cache.dtype == qkv.dtype
+                and cos_sin_cache.device == qkv.device
+                and positions.device == qkv.device
+                and positions.dtype in (torch.int32, torch.int64)
+            ):
+                q, k, v, gate = torch.ops.vllm.triton_split_qkv_rmsnorm_mrope(
+                    qkv=qkv,
+                    q_weight=self.q_norm.weight,
+                    k_weight=self.k_norm.weight,
+                    cos_sin=cos_sin_cache,
+                    num_q_heads=self.num_heads,
+                    num_kv_heads=self.num_kv_heads,
+                    head_size=self.head_dim,
+                    eps=self.config.rms_norm_eps,
+                    mrope_section=self.rotary_emb.mrope_section,
+                    is_interleaved=self.rotary_emb.mrope_interleaved,
+                    rope_dim=self.rotary_emb.rotary_dim,
+                    has_gate=self.attn_output_gate,
+                    positions=positions,
+                    weight_offset=1.0,
+                )
+            else:
+                cos_sin = self.rotary_emb.cos_sin_cache[positions]
+                if cos_sin.device != qkv.device:
+                    cos_sin = cos_sin.to(qkv.device)
+                if cos_sin.dtype != qkv.dtype:
+                    cos_sin = cos_sin.to(qkv.dtype)
 
-            q, k, v, gate = torch.ops.vllm.triton_split_qkv_rmsnorm_mrope(
-                qkv=qkv,
-                q_weight=1.0 + self.q_norm.weight,
-                k_weight=1.0 + self.k_norm.weight,
-                cos_sin=cos_sin,
-                num_q_heads=self.num_heads,
-                num_kv_heads=self.num_kv_heads,
-                head_size=self.head_dim,
-                eps=self.config.rms_norm_eps,
-                mrope_section=self.rotary_emb.mrope_section,
-                is_interleaved=self.rotary_emb.mrope_interleaved,
-                rope_dim=self.rotary_emb.rotary_dim,
-                has_gate=self.attn_output_gate,
-            )
+                q, k, v, gate = torch.ops.vllm.triton_split_qkv_rmsnorm_mrope(
+                    qkv=qkv,
+                    q_weight=1.0 + self.q_norm.weight,
+                    k_weight=1.0 + self.k_norm.weight,
+                    cos_sin=cos_sin,
+                    num_q_heads=self.num_heads,
+                    num_kv_heads=self.num_kv_heads,
+                    head_size=self.head_dim,
+                    eps=self.config.rms_norm_eps,
+                    mrope_section=self.rotary_emb.mrope_section,
+                    is_interleaved=self.rotary_emb.mrope_interleaved,
+                    rope_dim=self.rotary_emb.rotary_dim,
+                    has_gate=self.attn_output_gate,
+                )
         else:
             if self.attn_output_gate:
                 q_gate, k, v = qkv.split([self.q_size * 2, self.kv_size, self.kv_size], dim=-1)
@@ -307,6 +337,20 @@ class AscendQwen3_5DecoderLayer(Qwen3_5DecoderLayer):
 _QWEN3_5_LAYER_ORIGINAL_INIT = Qwen3_5DecoderLayer.__init__
 
 
+def _prepare_qwen3_5_layer_runtime_caches(layer: Qwen3_5DecoderLayer) -> None:
+    """Pre-compute GemmaRMSNorm (1 + w) and BF16 rotary cache after weights load."""
+    for norm_attr in ("input_layernorm", "post_attention_layernorm"):
+        norm = getattr(layer, norm_attr, None)
+        if isinstance(norm, AscendGemmaRMSNorm):
+            norm.prepare_weight_plus_one()
+    self_attn = getattr(layer, "self_attn", None)
+    rotary_emb = getattr(self_attn, "rotary_emb", None)
+    if rotary_emb is not None and hasattr(rotary_emb, "cos_sin_cache"):
+        cs = rotary_emb.cos_sin_cache
+        if cs.device.type == "npu" and cs.ndim == 2 and cs.dtype != torch.bfloat16:
+            rotary_emb.register_buffer("_ascend_cos_sin_bf16", cs.to(torch.bfloat16).contiguous(), persistent=False)
+
+
 def _qwen3_5_decoder_layer_init_with_dense_sp(
     self,
     vllm_config: VllmConfig,
@@ -314,6 +358,23 @@ def _qwen3_5_decoder_layer_init_with_dense_sp(
     prefix: str = "",
 ) -> None:
     _QWEN3_5_LAYER_ORIGINAL_INIT(self, vllm_config, layer_type, prefix=prefix)
+    # Hook post-load weight processing on the MLP gate_up_proj (or attention proj)
+    # to pre-cache GemmaRMSNorm (1 + w) and BF16 rotary cache before Dynamo/graph capture.
+    hook_target = getattr(getattr(self, "mlp", None), "gate_up_proj", None)
+    quant_method = getattr(hook_target, "quant_method", None)
+    orig_process = getattr(quant_method, "process_weights_after_loading", None)
+    if orig_process is not None and not getattr(orig_process, "_ascend_qwen35_cache_wrapped", False):
+        layer_ref = self
+
+        @wraps(orig_process)
+        def _process_and_cache(*args, **kwargs):
+            res = orig_process(*args, **kwargs)
+            _prepare_qwen3_5_layer_runtime_caches(layer_ref)
+            return res
+
+        _process_and_cache._ascend_qwen35_cache_wrapped = True
+        quant_method.process_weights_after_loading = _process_and_cache
+
     if not enable_dense_sp(vllm_config) or self.use_attn_reduce_scatter_for_moe:
         return
     # Dense FlashComm SP reuses the upstream SP-MoE layer contract: the flag

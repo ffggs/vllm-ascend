@@ -113,6 +113,20 @@ class AscendRMSNorm(RMSNorm):
 
 
 class AscendGemmaRMSNorm(GemmaRMSNorm):
+    def _weight_plus_one(self) -> torch.Tensor:
+        cached = getattr(self, "_ascend_weight_plus_one", None)
+        if cached is not None:
+            return cached
+        return 1.0 + self.weight
+
+    def prepare_weight_plus_one(self) -> None:
+        if self.weight.device.type == "npu":
+            self.register_buffer(
+                "_ascend_weight_plus_one",
+                (1.0 + self.weight.data).contiguous(),
+                persistent=False,
+            )
+
     def forward_oot(
         self,
         x: torch.Tensor,
@@ -121,7 +135,7 @@ class AscendGemmaRMSNorm(GemmaRMSNorm):
         import torch_npu
 
         if residual is not None:
-            x, _, residual = torch_npu.npu_add_rms_norm(x, residual, 1.0 + self.weight, self.variance_epsilon)
+            x, _, residual = torch_npu.npu_add_rms_norm(x, residual, self._weight_plus_one(), self.variance_epsilon)
             return x, residual
 
         x = DeviceOperator.npu_gemma_rms_norm(x, self.weight, self.variance_epsilon)

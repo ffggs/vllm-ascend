@@ -27,12 +27,15 @@ from fla_npu.ops.ascendc import (
     recurrent_gated_delta_rule,
 )
 from torch import nn
+from vllm import envs
 from vllm.compilation.breakable_cudagraph import eager_break_during_capture
 from vllm.distributed import get_pcp_group
 from vllm.distributed.parallel_state import GroupCoordinator
 from vllm.forward_context import get_forward_context
+from vllm.model_executor.layers.fusion.quant_activation import QuantizedActivation
 from vllm.model_executor.layers.mamba.gdn.base import GatedDeltaNetAttention
 from vllm.model_executor.layers.mamba.mamba_utils import MambaStateShapeCalculator
+from vllm.model_executor.layers.quantization.utils.quant_utils import kInt8DynamicTokenSym
 from vllm.model_executor.utils import replace_parameter
 from vllm.third_party.flash_linear_attention.ops.fused_recurrent import fused_recurrent_gated_delta_rule
 from vllm.third_party.flash_linear_attention.ops.l2norm import l2norm_fwd
@@ -53,6 +56,7 @@ from vllm_ascend.device.hardware_profile import (
     HardwareCapability,
     get_current_hardware_profile,
 )
+from vllm_ascend.models.common.ops.fused_norm_quant import get_ascend_input_quant_key
 from vllm_ascend.ops.gdn_checkpoint import ensure_gdn_checkpoint_workspace, run_gdn_checkpoint_prefill
 from vllm_ascend.ops.tilelang.gdn_recoverssm_adapter import gdn_recoverssm_verify, uses_tilelang_gdn_recovery
 from vllm_ascend.ops.triton.fla.chunk import chunk_gated_delta_rule
@@ -574,7 +578,7 @@ class AscendGatedDeltaNetAttention(GatedDeltaNetAttention):
 
     def forward(
         self,
-        hidden_states: torch.Tensor,
+        hidden_states: torch.Tensor | QuantizedActivation,
         output: torch.Tensor = None,
     ):
         """
@@ -595,7 +599,14 @@ class AscendGatedDeltaNetAttention(GatedDeltaNetAttention):
         )
         if pcp_group is not None:
             hidden_states = torch.ops.vllm.pcp_gather_tokens(hidden_states, pcp_group.world_size, self.prefix)
-        num_tokens = hidden_states.size(0)
+        if isinstance(hidden_states, QuantizedActivation):
+            num_tokens = hidden_states.data.size(0)
+            act_dtype = hidden_states.orig_dtype
+            act_device = hidden_states.data.device
+        else:
+            num_tokens = hidden_states.size(0)
+            act_dtype = hidden_states.dtype
+            act_device = hidden_states.device
         core_attn_out = None
         input_is_scatter_ordered = False
         packed_qkvz = None
@@ -609,6 +620,30 @@ class AscendGatedDeltaNetAttention(GatedDeltaNetAttention):
             b = b.contiguous()
             a = a.contiguous()
         else:
+            # Share one bit-exact dynamic INT8 quantization across in_proj_qkvz
+            # and in_proj_ba when both consume kInt8DynamicTokenSym activations.
+            # Route through a dedicated custom op so Inductor's
+            # AddRMSNormDynamicQuantPattern does not rewrite the preceding BF16
+            # input_layernorm into FP32-internal npu_add_rms_norm_dynamic_quant,
+            # preserving strict bit-exact greedy parity with stock vllm-ascend.
+            if (
+                not isinstance(hidden_states, QuantizedActivation)
+                and not envs.VLLM_BATCH_INVARIANT
+                and hidden_states.ndim == 2
+                and hidden_states.dtype in (torch.bfloat16, torch.float16)
+                and getattr(self.in_proj_qkvz, "custom_op", None) is None
+                and getattr(self.in_proj_ba, "custom_op", None) is None
+                and get_ascend_input_quant_key(self.in_proj_qkvz) == kInt8DynamicTokenSym
+                and get_ascend_input_quant_key(self.in_proj_ba) == kInt8DynamicTokenSym
+            ):
+                q_data, q_scale = torch.ops.vllm.ascend_shared_dynamic_quant_int8(hidden_states)
+                hidden_states = QuantizedActivation(
+                    data=q_data,
+                    scale=q_scale,
+                    orig_dtype=act_dtype,
+                    orig_shape=hidden_states.shape,
+                    quant_key=kInt8DynamicTokenSym,
+                )
             if not self.gqa_interleaved_layout and getattr(self, "use_packed_gdn", False):
                 if torch.compiler.is_compiling():
                     # Stream/event lifetime operations are eager-only and cannot
@@ -619,7 +654,12 @@ class AscendGatedDeltaNetAttention(GatedDeltaNetAttention):
                     main_stream = torch.npu.current_stream()
                     ba_stream = _gdn_ba_stream()
                     hidden_ready = main_stream.record_event()
-                    hidden_states.record_stream(ba_stream)
+                    if isinstance(hidden_states, QuantizedActivation):
+                        hidden_states.data.record_stream(ba_stream)
+                        if hidden_states.scale is not None:
+                            hidden_states.scale.record_stream(ba_stream)
+                    else:
+                        hidden_states.record_stream(ba_stream)
                     with npu_stream_switch(ba_stream):
                         ba_stream.wait_event(hidden_ready)
                         packed_ba, _ = self.in_proj_ba(hidden_states)
@@ -638,7 +678,7 @@ class AscendGatedDeltaNetAttention(GatedDeltaNetAttention):
                 # A single token already provides contiguous QKV/B/A views.
                 if (
                     num_tokens > 1
-                    and mixed_qkvz.dtype == hidden_states.dtype
+                    and mixed_qkvz.dtype == act_dtype
                     and supports_gdn_prepare(mixed_qkvz, ba, qkv_size, local_v_heads, self.head_v_dim)
                 ):
                     mixed_qkv, z, b, a, core_attn_out = fla_fused_gdn_prepare(
@@ -667,26 +707,27 @@ class AscendGatedDeltaNetAttention(GatedDeltaNetAttention):
         # ============================================================
         # Part 2: Core Attention (Custom Op)
         # ============================================================
+        local_v_heads = self.num_v_heads // self.tp_size
         if packed_qkvz is not None:
             assert packed_ba is not None
             # The packed custom op initializes every row in this buffer before
             # recurrent GDN writes the live rows, so graph padding remains
             # deterministic without a separate zero-fill launch.
             core_attn_out = torch.empty(
-                (num_tokens, self.num_v_heads // self.tp_size, self.head_v_dim),
-                dtype=hidden_states.dtype,
-                device=hidden_states.device,
+                (num_tokens, local_v_heads, self.head_v_dim),
+                dtype=act_dtype,
+                device=act_device,
             )
             if use_combined_scatter:
                 assert metadata is not None
                 scattered_core_attn_out = torch.empty(
                     (
                         metadata.pcp_scatter_idx.numel(),
-                        self.num_v_heads // self.tp_size,
+                        local_v_heads,
                         self.head_v_dim,
                     ),
-                    dtype=hidden_states.dtype,
-                    device=hidden_states.device,
+                    dtype=act_dtype,
+                    device=act_device,
                 )
                 torch.ops.vllm.qwen_gdn_packed_attention_core_norm_scatter_with_output(
                     packed_qkvz,
@@ -711,9 +752,9 @@ class AscendGatedDeltaNetAttention(GatedDeltaNetAttention):
         else:
             if core_attn_out is None:
                 core_attn_out = torch.zeros(
-                    (num_tokens, self.num_v_heads // self.tp_size, self.head_v_dim),
-                    dtype=hidden_states.dtype,
-                    device=hidden_states.device,
+                    (num_tokens, local_v_heads, self.head_v_dim),
+                    dtype=act_dtype,
+                    device=act_device,
                 )
             torch.ops.vllm.qwen_gdn_attention_core_norm_with_output(
                 mixed_qkv,
@@ -857,13 +898,17 @@ class AscendGatedDeltaNetAttention(GatedDeltaNetAttention):
                 if attn_metadata.spec_decode_metadata.use_upstream_conv
                 else causal_conv1d_update
             )
+            spec_conv_indices = getattr(attn_metadata, "_ascend_spec_conv_state_indices", None)
+            if spec_conv_indices is None:
+                spec_conv_indices = _normalize_causal_cache_indices(spec_causal_conv1d_meta.cache_indices)
+                attn_metadata._ascend_spec_conv_state_indices = spec_conv_indices
             output_spec = conv_update(
                 mixed_qkv_spec,
                 self_kv_cache[0],
                 conv_weights_T,
                 bias=self.conv1d.bias,
                 activation="silu" if self.activation else None,
-                conv_state_indices=_normalize_causal_cache_indices(spec_causal_conv1d_meta.cache_indices),
+                conv_state_indices=spec_conv_indices,
                 num_accepted_tokens=spec_causal_conv1d_meta.num_accepted_tokens,
                 query_start_loc=spec_query_start_loc_device,
                 max_query_len=self.num_spec + 1,
@@ -1135,6 +1180,21 @@ class AscendGatedDeltaNetAttention(GatedDeltaNetAttention):
                     )
                 else:
                     actual_seq_lengths = attn_metadata.spec_decode_metadata.actual_seq_lengths
+                    if attn_metadata.spec_decode_metadata.use_native_2d_state_indices:
+                        recurrent_state_indices = spec_state_indices_tensor
+                    else:
+                        recurrent_state_indices = getattr(attn_metadata, "_ascend_spec_flat_state_indices", None)
+                        if recurrent_state_indices is None:
+                            recurrent_state_indices = _flatten_recurrent_state_indices(
+                                spec_state_indices_tensor,
+                                query_spec.shape[1],
+                                spec_causal_conv1d_meta.query_start_loc,
+                            )
+                            attn_metadata._ascend_spec_flat_state_indices = recurrent_state_indices
+                    num_acc_i32 = getattr(attn_metadata, "_ascend_spec_num_accepted_i32", None)
+                    if num_acc_i32 is None:
+                        num_acc_i32 = spec_causal_conv1d_meta.num_accepted_tokens.to(torch.int32)
+                        attn_metadata._ascend_spec_num_accepted_i32 = num_acc_i32
                     core_attn_out_spec = recurrent_gated_delta_rule(
                         query_spec.squeeze(0),
                         key_spec.squeeze(0),
@@ -1144,16 +1204,8 @@ class AscendGatedDeltaNetAttention(GatedDeltaNetAttention):
                         beta=beta_spec.squeeze(0),
                         scale=key_spec.shape[-1] ** -0.5,
                         actual_seq_lengths=actual_seq_lengths,
-                        ssm_state_indices=(
-                            spec_state_indices_tensor
-                            if attn_metadata.spec_decode_metadata.use_native_2d_state_indices
-                            else _flatten_recurrent_state_indices(
-                                spec_state_indices_tensor,
-                                query_spec.shape[1],
-                                spec_causal_conv1d_meta.query_start_loc,
-                            )
-                        ),
-                        num_accepted_tokens=spec_causal_conv1d_meta.num_accepted_tokens.to(torch.int32),
+                        ssm_state_indices=recurrent_state_indices,
+                        num_accepted_tokens=num_acc_i32,
                         **recurrent_fusion_kwargs,
                     ).unsqueeze(0)
         else:
@@ -1538,6 +1590,25 @@ direct_register_custom_op(
     op_func=qwen_gdn_packed_attention_core_norm_scatter_with_output,
     fake_impl=qwen_gdn_packed_attention_core_norm_scatter_with_output_fake,
     mutates_args=["core_attn_out", "norm_scatter_out"],
+    dispatch_key="PrivateUse1",
+)
+
+def ascend_shared_dynamic_quant_int8(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    return torch_npu.npu_dynamic_quant(x, dst_type=torch.int8)
+
+
+def ascend_shared_dynamic_quant_int8_fake(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    return (
+        torch.empty(x.shape, dtype=torch.int8, device=x.device),
+        torch.empty(x.shape[:-1], dtype=torch.float32, device=x.device),
+    )
+
+
+direct_register_custom_op(
+    op_name="ascend_shared_dynamic_quant_int8",
+    op_func=ascend_shared_dynamic_quant_int8,
+    fake_impl=ascend_shared_dynamic_quant_int8_fake,
+    mutates_args=[],
     dispatch_key="PrivateUse1",
 )
 
