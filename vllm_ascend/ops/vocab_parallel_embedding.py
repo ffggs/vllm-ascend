@@ -25,7 +25,9 @@ import torch
 import torch.distributed as dist
 from torch import nn
 from torch.nn.parameter import Parameter
+from vllm import envs
 from vllm.config import get_current_vllm_config
+from vllm.logger import logger
 from vllm.distributed import divide
 from vllm.distributed.parallel_state import get_pcp_group, get_tp_group
 from vllm.forward_context import is_forward_context_available
@@ -45,15 +47,19 @@ from vllm.model_executor.layers.vocab_parallel_embedding import (
 )
 from vllm.model_executor.utils import set_weight_attrs
 
+from vllm_ascend.ascend_config import get_ascend_config
+from vllm_ascend.device.hardware_profile import HardwareCapability, get_current_hardware_profile
 from vllm_ascend.distributed.parallel_state import (
     GroupCoordinator,
     get_embed_tp_group,
     get_lmhead_tp_group,
 )
 from vllm_ascend.utils import (
+    ACL_FORMAT_FRACTAL_NZ,
     embedding_tp_enable,
     enable_pcp_embedding_lmhead_weight_sharding,
     get_potential_max_tokens,
+    is_internal_npu_format,
     lmhead_tp_enable,
     lmhead_tp_pad_rows,
 )
@@ -632,6 +638,78 @@ def project_fp32_lm_head(
     return logits.reshape(*hidden_states.shape[:-1], -1)
 
 
+def _maybe_apply_nz_lm_head(
+    lm_head: ParallelLMHead,
+    hidden_states: torch.Tensor,
+    head_dtype: torch.dtype | None,
+) -> torch.Tensor | None:
+    """Project BF16/FP16 unquantized LM head using a cached FRACTAL_NZ transposed weight.
+
+    Safe across A2/A3 (allow_internal_format=True, weight_nz_mode!=0) while
+    transparently falling back on ACLNN-only devices (A5), batch-invariant mode,
+    small heads, quantized heads, or uninitialized capture streams.
+    """
+    if (
+        envs.VLLM_BATCH_INVARIANT
+        or hidden_states.device.type != "npu"
+        or hidden_states.ndim != 2
+        or hidden_states.numel() == 0
+        or hidden_states.dtype not in (torch.bfloat16, torch.float16)
+        or (head_dtype is not None and head_dtype != hidden_states.dtype)
+        or not isinstance(lm_head.quant_method, (UnquantizedEmbeddingMethod, UnquantizedLinearMethod))
+    ):
+        return None
+
+    if not get_current_hardware_profile().supports(HardwareCapability.QFA_INT8_PAGED_ATTENTION):
+        return None
+    if get_ascend_config().weight_nz_mode == 0:
+        return None
+
+    weight = lm_head.weight
+    if (
+        weight.ndim != 2
+        or weight.dtype != hidden_states.dtype
+        or weight.device != hidden_states.device
+        or not weight.is_contiguous()
+        or weight.shape[0] < 16384
+        or weight.shape[0] % 16 != 0
+        or weight.shape[1] % 16 != 0
+        or is_internal_npu_format(weight)
+    ):
+        return None
+
+    cache = getattr(lm_head, "_ascend_lmhead_nz_cache", None)
+    w_key = (weight._version, weight.data_ptr(), weight.shape)
+    if cache is not None and cache[0] == w_key:
+        weight_nz = cache[1]
+    else:
+        if hasattr(torch.npu, "is_current_stream_capturing") and torch.npu.is_current_stream_capturing():
+            return None
+        import torch_npu
+
+        prev_allow = getattr(torch_npu.npu.config, "allow_internal_format", False)
+        try:
+            torch_npu.npu.config.allow_internal_format = True
+            # Keep [N, K] layout (non-transposed) in FRACTAL_NZ and execute via
+            # F.linear so CANN selects the identical bit-exact K-tiling schedule
+            # as stock ND F.linear across all M (including M=1, M=5) while
+            # delivering full FRACTAL_NZ memory-bandwidth speedup.
+            weight_nz = torch_npu.npu_format_cast(weight, ACL_FORMAT_FRACTAL_NZ)
+        finally:
+            torch_npu.npu.config.allow_internal_format = prev_allow
+        if not is_internal_npu_format(weight_nz):
+            return None
+        lm_head._ascend_lmhead_nz_cache = (w_key, weight_nz)
+        logger.info_once(
+            "AscendLogitsProcessor cached FRACTAL_NZ LM head weight (shape=%s, dtype=%s, fmt=%s).",
+            tuple(weight.shape),
+            weight.dtype,
+            torch_npu.get_npu_format(weight_nz),
+        )
+
+    return torch.nn.functional.linear(hidden_states, weight_nz)
+
+
 class AscendLogitsProcessor(LogitsProcessor):
     """
     Register LogitsProcessor as a custom op for Ascend.
@@ -658,6 +736,10 @@ class AscendLogitsProcessor(LogitsProcessor):
             logits = projection_hook(lm_head, hidden_states, self.head_dtype)
             if logits is not None:
                 return logits
+        if embedding_bias is None:
+            nz_logits = _maybe_apply_nz_lm_head(lm_head, hidden_states, self.head_dtype)
+            if nz_logits is not None:
+                return nz_logits
         return super()._apply_head(lm_head, hidden_states, embedding_bias)
 
     def _get_logits(

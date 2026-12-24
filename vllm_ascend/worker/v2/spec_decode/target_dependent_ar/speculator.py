@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import torch
+from vllm import envs
 from vllm.config import VllmConfig, replace, set_current_vllm_config
 from vllm.config.compilation import CUDAGraphMode
 from vllm.config.utils import hash_config_cached
@@ -51,7 +52,7 @@ from vllm_ascend.attention.mla_v1 import AscendMLABackend, AscendMLAMetadata
 from vllm_ascend.attention.sfa_v1 import AscendSFABackend
 from vllm_ascend.compilation.updatable_graph import ContextSource, SharedSource
 from vllm_ascend.ops.fused_moe.routed_experts import AscendRoutedExperts
-from vllm_ascend.utils import model_supports_dcp, vllm_version_is
+from vllm_ascend.utils import lmhead_tp_enable, model_supports_dcp, vllm_version_is
 from vllm_ascend.worker.dcp_utils import DCPManager
 from vllm_ascend.worker.v2.aclgraph_utils import _get_graph_update_backend
 from vllm_ascend.worker.v2.attn_utils import (
@@ -86,6 +87,65 @@ class AscendTargetDependentARSpeculator(LmheadTPDraftSamplingMixin, TargetDepend
     def supports_batch_sharded_draft_logits(self) -> bool:
         # NPU draft-logits kernels index the cache by request state.
         return False
+
+    def _can_use_ascend_local_argmax(self, draft_logits: Any) -> bool:
+        """Whether greedy draft sampling can reduce locally before TP all-gather.
+
+        Eliminates full-vocab AllGather + Transpose + Cummax + ArgMaxV2 on MTP
+        draft steps while preserving exact greedy argmax semantics (lowest rank
+        on ties, exact FP32 token IDs for vocab <= 16M).
+        """
+        if (
+            draft_logits is not None
+            or self.acceptance_estimator is not None
+            or envs.VLLM_BATCH_INVARIANT
+            or lmhead_tp_enable()
+            or self.pcp_manager is not None
+        ):
+            return False
+        parallel_cfg = self.draft_vllm_config.parallel_config
+        if parallel_cfg.tensor_parallel_size <= 1 or parallel_cfg.prefill_context_parallel_size > 1:
+            return False
+        if not hasattr(self.model, "get_top_tokens"):
+            return False
+        lm_head = getattr(self.model, "lm_head", None)
+        if lm_head is None or getattr(lm_head, "tp_size", 1) <= 1:
+            return False
+        # FP32 index packing in LogitsProcessor.get_top_tokens is exact up to 2^24.
+        if getattr(lm_head, "org_vocab_size", 0) > (1 << 24):
+            return False
+        return True
+
+    def sample_draft(
+        self,
+        hidden_states: torch.Tensor,
+        sample_src_positions: torch.Tensor,
+        idx_mapping: torch.Tensor,
+        temperature: torch.Tensor,
+        seeds: torch.Tensor,
+        draft_step: torch.Tensor,
+        draft_logits: Any,
+        spec_step_idx: int = 0,
+        num_steps: int = 1,
+    ) -> torch.Tensor:
+        if self._can_use_ascend_local_argmax(draft_logits):
+            if not getattr(self, "_logged_local_argmax", False):
+                self._logged_local_argmax = True
+                logger.info(
+                    "AscendTargetDependentARSpeculator enabled local TP argmax reduction for greedy draft sampling."
+                )
+            return self.get_draft_top_tokens(hidden_states, spec_step_idx)
+        return super().sample_draft(
+            hidden_states,
+            sample_src_positions,
+            idx_mapping,
+            temperature,
+            seeds,
+            draft_step,
+            draft_logits,
+            spec_step_idx=spec_step_idx,
+            num_steps=num_steps,
+        )
 
     def __init__(self, vllm_config: VllmConfig, device: torch.device):
         """Override the upstream __init__ for Ascend NPUs.
