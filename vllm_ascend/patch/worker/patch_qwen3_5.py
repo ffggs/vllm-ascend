@@ -50,9 +50,13 @@ except ImportError:
     IntermediateTensors = None
 from vllm.model_executor.models.qwen3_next import Qwen3NextForCausalLM
 
+from vllm.utils.torch_utils import direct_register_custom_op
 from vllm_ascend.attention.gdn import AscendGatedDeltaNetAttention, initialize_packed_conv_weight
 from vllm_ascend.device.hardware_profile import HardwareCapability, get_current_hardware_profile
-from vllm_ascend.models.common.ops.fused_norm_quant import maybe_fused_add_norm_quant
+from vllm_ascend.models.common.ops.fused_norm_quant import (
+    get_ascend_input_quant_key,
+    maybe_fused_add_norm_quant,
+)
 from vllm_ascend.models.common.ops.sequence_parallel import sp_all_gather, sp_reduce_scatter
 from vllm_ascend.ops.layernorm import AscendGemmaRMSNorm
 from vllm_ascend.ops.linear import row_linear_w8a8_sp_rs, set_adaptive_prefill_mmrs_ctx
@@ -248,6 +252,142 @@ def _sequence_parallel_dense_mlp_forward(mlp: torch.nn.Module, hidden_states: to
     return sp_reduce_scatter(hidden_states)
 
 
+def _ascend_swiglu_bf16_dynamic_quant(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    return torch.ops._C_ascend.swiglu_bf16_dynamic_quant(x)
+
+
+def _ascend_swiglu_bf16_dynamic_quant_fake(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    return (
+        torch.empty((x.shape[0], x.shape[1] // 2), dtype=torch.int8, device=x.device),
+        torch.empty((x.shape[0],), dtype=torch.float32, device=x.device),
+    )
+
+
+def _ascend_add_rms_norm_bf16_dynamic_quant(
+    x1: torch.Tensor,
+    x2: torch.Tensor,
+    gamma: torch.Tensor,
+    eps: float,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    return torch.ops._C_ascend.add_rms_norm_bf16_dynamic_quant(x1, x2, gamma, eps)
+
+
+def _ascend_add_rms_norm_bf16_dynamic_quant_fake(
+    x1: torch.Tensor,
+    x2: torch.Tensor,
+    gamma: torch.Tensor,
+    eps: float,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    return (
+        torch.empty(x1.shape, dtype=torch.int8, device=x1.device),
+        torch.empty((x1.shape[0],), dtype=torch.float32, device=x1.device),
+        torch.empty_like(x1),
+    )
+
+
+direct_register_custom_op(
+    op_name="ascend_swiglu_bf16_dynamic_quant",
+    op_func=_ascend_swiglu_bf16_dynamic_quant,
+    fake_impl=_ascend_swiglu_bf16_dynamic_quant_fake,
+    mutates_args=[],
+    dispatch_key="PrivateUse1",
+)
+
+direct_register_custom_op(
+    op_name="ascend_add_rms_norm_bf16_dynamic_quant",
+    op_func=_ascend_add_rms_norm_bf16_dynamic_quant,
+    fake_impl=_ascend_add_rms_norm_bf16_dynamic_quant_fake,
+    mutates_args=[],
+    dispatch_key="PrivateUse1",
+)
+
+
+def _supports_a3_0ulp_custom_op(op_name: str) -> bool:
+    return (
+        not envs.VLLM_BATCH_INVARIANT
+        and get_current_hardware_profile().supports(HardwareCapability.QFA_INT8_PAGED_ATTENTION)
+        and hasattr(torch.ops._C_ascend, op_name)
+    )
+
+
+def _can_use_gdn_add_rms_norm_dynamic_quant(
+    layer: Qwen3_5DecoderLayer,
+    hidden_states: torch.Tensor,
+    residual: torch.Tensor,
+) -> bool:
+    if (
+        not _supports_a3_0ulp_custom_op("add_rms_norm_bf16_dynamic_quant")
+        or hidden_states.ndim != 2
+        or residual.ndim != 2
+        or hidden_states.dtype != torch.bfloat16
+        or residual.dtype != torch.bfloat16
+        or hidden_states.shape[1] != residual.shape[1]
+        or hidden_states.shape[1] % 64 != 0
+        or hidden_states.shape[1] > 8192
+    ):
+        return False
+    in_proj_qkvz = getattr(layer.linear_attn, "in_proj_qkvz", None)
+    in_proj_ba = getattr(layer.linear_attn, "in_proj_ba", None)
+    return (
+        in_proj_qkvz is not None
+        and in_proj_ba is not None
+        and getattr(in_proj_qkvz, "custom_op", None) is None
+        and getattr(in_proj_ba, "custom_op", None) is None
+        and get_ascend_input_quant_key(in_proj_qkvz) == kInt8DynamicTokenSym
+        and get_ascend_input_quant_key(in_proj_ba) == kInt8DynamicTokenSym
+    )
+
+
+def _run_gdn_add_rms_norm_dynamic_quant(
+    norm: torch.nn.Module,
+    hidden_states: torch.Tensor,
+    residual: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    weight = norm._weight_plus_one() if isinstance(norm, AscendGemmaRMSNorm) else norm.weight
+    return torch.ops.vllm.ascend_add_rms_norm_bf16_dynamic_quant(
+        hidden_states,
+        residual,
+        weight,
+        norm.variance_epsilon,
+    )
+
+
+def _can_use_swiglu_dynamic_quant(down_proj: torch.nn.Module, gate_up: torch.Tensor) -> bool:
+    return (
+        _supports_a3_0ulp_custom_op("swiglu_bf16_dynamic_quant")
+        and gate_up.ndim == 2
+        and gate_up.dtype == torch.bfloat16
+        and gate_up.shape[1] % 128 == 0
+        and gate_up.shape[1] <= 32768
+        and getattr(down_proj, "custom_op", None) is None
+        and getattr(down_proj, "input_is_parallel", False)
+        and get_ascend_input_quant_key(down_proj) == kInt8DynamicTokenSym
+    )
+
+
+def _dense_mlp_forward_maybe_fused_swiglu_quant(
+    mlp: torch.nn.Module,
+    hidden_states: torch.Tensor | QuantizedActivation,
+) -> torch.Tensor:
+    gate_up, _ = mlp.gate_up_proj(hidden_states)
+    if _can_use_swiglu_dynamic_quant(mlp.down_proj, gate_up):
+        q_act, s_act = torch.ops.vllm.ascend_swiglu_bf16_dynamic_quant(gate_up)
+        orig_shape = (gate_up.shape[0], gate_up.shape[1] // 2)
+        del gate_up
+        act: torch.Tensor | QuantizedActivation = QuantizedActivation(
+            data=q_act,
+            scale=s_act,
+            orig_dtype=torch.bfloat16,
+            orig_shape=orig_shape,
+            quant_key=kInt8DynamicTokenSym,
+        )
+    else:
+        act = mlp.act_fn(gate_up)
+        del gate_up
+    out, _ = mlp.down_proj(act)
+    return out
+
+
 class AscendQwen3_5DecoderLayer(Qwen3_5DecoderLayer):
     """Sequence-parallel decoder layer for the Qwen3.5 family.
 
@@ -279,8 +419,22 @@ class AscendQwen3_5DecoderLayer(Qwen3_5DecoderLayer):
             residual = hidden_states
             hidden_states = self.input_layernorm(hidden_states)
         else:
-            if use_sp or is_gdn:
+            if use_sp:
                 hidden_states, residual = self.input_layernorm(hidden_states, residual)
+            elif is_gdn:
+                if _can_use_gdn_add_rms_norm_dynamic_quant(self, hidden_states, residual):
+                    q_data, q_scale, residual = _run_gdn_add_rms_norm_dynamic_quant(
+                        self.input_layernorm, hidden_states, residual
+                    )
+                    hidden_states = QuantizedActivation(
+                        data=q_data,
+                        scale=q_scale,
+                        orig_dtype=torch.bfloat16,
+                        orig_shape=residual.shape,
+                        quant_key=kInt8DynamicTokenSym,
+                    )
+                else:
+                    hidden_states, residual = self.input_layernorm(hidden_states, residual)
             else:
                 hidden_states, residual = maybe_fused_add_norm_quant(
                     hidden_states,
@@ -333,8 +487,10 @@ class AscendQwen3_5DecoderLayer(Qwen3_5DecoderLayer):
                 # every rank; restore the padded full sequence for the MLP,
                 # then reduce its TP partial output back to the local shard.
                 hidden_states = _sequence_parallel_dense_mlp_forward(self.mlp, hidden_states)
-        else:
+        elif isinstance(self.mlp, Qwen3NextSparseMoeBlock):
             hidden_states = self.mlp(hidden_states)
+        else:
+            hidden_states = _dense_mlp_forward_maybe_fused_swiglu_quant(self.mlp, hidden_states)
 
         if self.layer_scale:
             if len(hidden_states.shape) == 2:
@@ -599,6 +755,7 @@ def _run_qwen3_5_model_maybe_adaptive_sp(
     full_num_tokens = positions.shape[-1]
     if (
         full_num_tokens < _ADAPTIVE_PREFILL_SP_MIN_TOKENS
+        or full_num_tokens > 16384
         or torch.npu.is_current_stream_capturing()
         or not _has_prefill_forward_context()
     ):
@@ -622,9 +779,11 @@ def _run_qwen3_5_model_maybe_adaptive_sp(
             inputs_embeds=hidden_states,
         )
 
-    # TP == 2 fused FRACTAL_NZ npu_mm_reduce_scatter_base is 0-diff bit-exact
-    # with all_reduce; TP > 2 uses QBM + reduce_scatter for 0-diff parity.
-    use_fused_mmrs = tp_size == 2
+    # Always use QBM + reduce_scatter_tensor (use_fused_mmrs=False):
+    # npu_mm_reduce_scatter_base triggers 10-20s per-shape CANN JIT/workspace
+    # stalls on dynamic mixed-step token counts (e.g. T=32389/32592 on TP=2),
+    # whereas QBM + reduce_scatter_tensor is 0-diff bit-exact with zero stalls.
+    use_fused_mmrs = False
     logger.info_once(
         "Adaptive large-prefill SP + INT8 AllGather active (tp=%d, T=%d, fused_mmrs=%s)",
         tp_size,
@@ -653,8 +812,13 @@ def _run_qwen3_5_model_maybe_adaptive_sp(
             h_local = layer.input_layernorm(hidden_states)
             q_local, s_local = torch_npu.npu_dynamic_quant(h_local, dst_type=torch.int8)
         elif is_gdn:
-            h_local, residual = layer.input_layernorm(hidden_states, residual)
-            q_local, s_local = torch_npu.npu_dynamic_quant(h_local, dst_type=torch.int8)
+            if _can_use_gdn_add_rms_norm_dynamic_quant(layer, hidden_states, residual):
+                q_local, s_local, residual = _run_gdn_add_rms_norm_dynamic_quant(
+                    layer.input_layernorm, hidden_states, residual
+                )
+            else:
+                h_local, residual = layer.input_layernorm(hidden_states, residual)
+                q_local, s_local = torch_npu.npu_dynamic_quant(h_local, dst_type=torch.int8)
         else:
             norm_out, residual = maybe_fused_add_norm_quant(
                 hidden_states, residual, layer.input_layernorm, layer.self_attn.qkv_proj
@@ -665,6 +829,7 @@ def _run_qwen3_5_model_maybe_adaptive_sp(
                 q_local, s_local = torch_npu.npu_dynamic_quant(norm_out, dst_type=torch.int8)
 
         qa_full = _all_gather_int8_activation(q_local, s_local, padded_tokens, full_num_tokens, device_group)
+        del q_local, s_local
 
         prev_ctx = set_adaptive_prefill_mmrs_ctx((hcom, tp_size, device_group, use_fused_mmrs, sp_pad))
         try:
@@ -674,6 +839,7 @@ def _run_qwen3_5_model_maybe_adaptive_sp(
                 hidden_states = layer.self_attn(hidden_states=qa_full, positions=positions)
         finally:
             set_adaptive_prefill_mmrs_ctx(prev_ctx)
+        del qa_full
 
         norm_out, residual = maybe_fused_add_norm_quant(
             hidden_states, residual, layer.post_attention_layernorm, layer.mlp.gate_up_proj
@@ -682,10 +848,26 @@ def _run_qwen3_5_model_maybe_adaptive_sp(
             q_local, s_local = norm_out.data, norm_out.scale
         else:
             q_local, s_local = torch_npu.npu_dynamic_quant(norm_out, dst_type=torch.int8)
+        del norm_out
 
         qa_full = _all_gather_int8_activation(q_local, s_local, padded_tokens, full_num_tokens, device_group)
+        del q_local, s_local
         gate_up, _ = layer.mlp.gate_up_proj(qa_full)
-        act = layer.mlp.act_fn(gate_up)
+        del qa_full
+        if _can_use_swiglu_dynamic_quant(layer.mlp.down_proj, gate_up):
+            q_act, s_act = torch.ops._C_ascend.swiglu_bf16_dynamic_quant(gate_up)
+            orig_shape = (gate_up.shape[0], gate_up.shape[1] // 2)
+            del gate_up
+            act: torch.Tensor | QuantizedActivation = QuantizedActivation(
+                data=q_act,
+                scale=s_act,
+                orig_dtype=torch.bfloat16,
+                orig_shape=orig_shape,
+                quant_key=kInt8DynamicTokenSym,
+            )
+        else:
+            act = layer.mlp.act_fn(gate_up)
+            del gate_up
         hidden_states = row_linear_w8a8_sp_rs(
             layer.mlp.down_proj,
             act,
@@ -695,6 +877,7 @@ def _run_qwen3_5_model_maybe_adaptive_sp(
             use_fused_mmrs=use_fused_mmrs,
             sp_pad=sp_pad,
         )
+        del act
 
     hidden_states, _ = model.norm(hidden_states, residual)
     out_full = torch.empty(

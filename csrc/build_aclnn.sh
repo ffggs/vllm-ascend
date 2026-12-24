@@ -142,6 +142,9 @@ elif [[ "$SOC_VERSION" =~ ^ascend910_93 ]]; then
 
     CUSTOM_OPS_ARRAY=(
         "fused_transpose_gated_rmsnorm"
+        "swiglu_bf16_dynamic_quant"
+        "gated_rmsnorm_bf16_dynamic_quant"
+        "add_rms_norm_bf16_dynamic_quant"
         "fast_concat_qkv_beta"
         "chunk_gated_delta_rule_fwd_h_vllm"
         "scatter_nd_update_sk"

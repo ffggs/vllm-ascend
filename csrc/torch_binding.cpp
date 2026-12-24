@@ -34,6 +34,9 @@
 #include "moe/rms_norm_cast/rms_norm_cast_torch_adpt.h"
 #include "attention/fast_concat_qkv_beta/fast_concat_qkv_beta_torch_adpt.h"
 #include "attention/fused_transpose_gated_rmsnorm/fused_transpose_gated_rmsnorm_torch_adpt.h"
+#include "attention/swiglu_bf16_dynamic_quant/swiglu_bf16_dynamic_quant_torch_adpt.h"
+#include "attention/gated_rmsnorm_bf16_dynamic_quant/gated_rmsnorm_bf16_dynamic_quant_torch_adpt.h"
+#include "attention/add_rms_norm_bf16_dynamic_quant/add_rms_norm_bf16_dynamic_quant_torch_adpt.h"
 #include "attention/mega_post_sfa_gate/mega_post_sfa_gate_torch_adpt.h"
 #include "mc2/dispatch_ffn_combine/dispatch_ffn_combine_torch_adpt.h"
 #include "gmm/grouped_matmul_swiglu_quant_weight_nz_tensor_list/grouped_matmul_swiglu_quant_torch_adpt.h"
@@ -3352,6 +3355,12 @@ TORCH_LIBRARY_EXPAND(CONCAT(_C, _ascend), ops)
             "int num_actual_tokens, float eps, bool is_silu, Tensor(a!) out) -> Tensor(a!)");
     ops.impl("fused_transpose_gated_rmsnorm.out", torch::kPrivateUse1, &vllm_ascend::fusedTransposeGatedRmsnormImpl);
     ops.impl("fused_transpose_gated_rmsnorm", torch::kPrivateUse1, &vllm_ascend::fusedTransposeGatedRmsnorm);
+    ops.def("swiglu_bf16_dynamic_quant(Tensor x) -> (Tensor y, Tensor scale)");
+    ops.impl("swiglu_bf16_dynamic_quant", torch::kPrivateUse1, &vllm_ascend::swigluBf16DynamicQuant);
+    ops.def("gated_rmsnorm_bf16_dynamic_quant(Tensor x, Tensor z, Tensor weight, float eps=1e-6) -> (Tensor y, Tensor scale)");
+    ops.impl("gated_rmsnorm_bf16_dynamic_quant", torch::kPrivateUse1, &vllm_ascend::gatedRmsnormBf16DynamicQuant);
+    ops.def("add_rms_norm_bf16_dynamic_quant(Tensor x1, Tensor x2, Tensor gamma, float eps=1e-6) -> (Tensor y, Tensor scale, Tensor x_out)");
+    ops.impl("add_rms_norm_bf16_dynamic_quant", torch::kPrivateUse1, &vllm_ascend::addRmsNormBf16DynamicQuant);
     ops.def("mega_post_sfa_gate(Tensor attn_out, Tensor gate_raw, int t_local, int tp_size, int chunk_size, int gate_cap, int o_cap) -> Tensor");
     ops.impl("mega_post_sfa_gate", torch::kPrivateUse1, &vllm_ascend::megaPostSfaGate);
 

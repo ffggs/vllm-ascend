@@ -42,7 +42,9 @@ from vllm.model_executor.layers.linear import (  # noqa
     RowParallelLinear,
     UnquantizedLinearMethod,
 )
+from vllm.model_executor.layers.fusion.quant_activation import QuantizedActivation
 from vllm.model_executor.layers.quantization.base_config import QuantizationConfig
+from vllm.model_executor.layers.quantization.utils.quant_utils import kInt8DynamicTokenSym
 from vllm.model_executor.utils import replace_parameter, set_weight_attrs
 from vllm.utils.torch_utils import direct_register_custom_op
 
@@ -360,7 +362,7 @@ def set_adaptive_prefill_mmrs_ctx(
 
 def row_linear_w8a8_sp_rs(
     layer: "AscendRowParallelLinear",
-    x: torch.Tensor,
+    x: torch.Tensor | QuantizedActivation,
     hcom: str,
     tp_size: int,
     device_group,
@@ -377,10 +379,17 @@ def row_linear_w8a8_sp_rs(
     """
     import torch.distributed as dist
 
-    if use_fused_mmrs:
-        if sp_pad > 0:
+    if isinstance(x, QuantizedActivation):
+        x_q, x_s = x.data, x.scale
+        if use_fused_mmrs and sp_pad > 0:
+            x_q = torch.nn.functional.pad(x_q, (0, 0, 0, sp_pad))
+            x_s = torch.nn.functional.pad(x_s, (0, sp_pad))
+    else:
+        if use_fused_mmrs and sp_pad > 0:
             x = torch.nn.functional.pad(x, (0, 0, 0, sp_pad))
         x_q, x_s = torch_npu.npu_dynamic_quant(x, dst_type=torch.int8)
+
+    if use_fused_mmrs:
         return torch_npu.npu_mm_reduce_scatter_base(
             x_q,
             layer.weight,
@@ -394,7 +403,6 @@ def row_linear_w8a8_sp_rs(
             comm_mode="aiv",
         )
 
-    x_q, x_s = torch_npu.npu_dynamic_quant(x, dst_type=torch.int8)
     y_local = torch_npu.npu_quant_matmul(
         x_q,
         layer.weight,
@@ -504,14 +512,18 @@ class AscendRowParallelLinear(RowParallelLinear):
 
         if self.reduce_results and self.tp_size > 1 and not self.disable_tp:
             mmrs_ctx = _ADAPTIVE_PREFILL_MMRS_CTX
+            mmrs_input_ok = (
+                isinstance(input_, QuantizedActivation)
+                and input_.quant_key == kInt8DynamicTokenSym
+                and input_.data.ndim == 2
+            ) or (isinstance(input_, torch.Tensor) and input_.ndim == 2 and input_.dtype == torch.bfloat16)
             if (
                 mmrs_ctx is not None
                 and self.input_is_parallel
                 and self.bias is None
                 and hasattr(self, "weight_scale_fp32")
                 and self.weight.dtype == torch.int8
-                and input_.ndim == 2
-                and input_.dtype == torch.bfloat16
+                and mmrs_input_ok
             ):
                 hcom, tp_size, device_group, use_fused_mmrs, sp_pad = mmrs_ctx
                 out_shard = row_linear_w8a8_sp_rs(
