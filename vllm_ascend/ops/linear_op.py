@@ -76,7 +76,7 @@ def apply_prequantized_row(layer, activation: PrequantizedInput):
     bias = layer.bias if layer.tp_rank == 0 and not layer.skip_bias_add else None
     output = layer.quant_method.apply(layer, activation, bias=bias)
     if layer.reduce_results and layer.tp_size > 1:
-        output = tensor_model_parallel_all_reduce(output)
+        torch.ops.vllm.ascend_tp_all_reduce_inplace(output)
     if layer.return_bias:
         return output, layer.bias if layer.skip_bias_add else None
     return output

@@ -464,6 +464,9 @@ class AscendVocabParallelEmbedding(VocabParallelEmbedding):
         # Standard vocabulary parallelism keeps identical token rows on every
         # rank. Sum the vocabulary-shard contributions without scattering the
         # token dimension; the first decoder layer expects the complete sequence.
+        if reduce_group is get_tp_group():
+            torch.ops.vllm.ascend_tp_all_reduce_inplace(output_parallel)
+            return output_parallel
         return torch.ops.vllm.all_reduce(output_parallel, reduce_group.unique_name)
 
 

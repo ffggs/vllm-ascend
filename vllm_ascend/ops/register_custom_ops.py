@@ -308,6 +308,14 @@ direct_register_custom_op(
 )
 
 direct_register_custom_op(
+    op_name="ascend_tp_all_reduce_inplace",
+    op_func=_tensor_model_parallel_all_reduce_inplace,
+    fake_impl=lambda tensor: None,
+    mutates_args=["tensor"],
+    dispatch_key="PrivateUse1",
+)
+
+direct_register_custom_op(
     op_name="maybe_all_reduce_shared_expert",
     op_func=_maybe_all_reduce_shared_expert_impl,
     fake_impl=lambda shared_output, layer_name: None,

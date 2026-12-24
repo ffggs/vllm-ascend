@@ -27,6 +27,7 @@ AscendRowParallelLinear and AscendColumnParallelLinear.
 
 import torch
 import torch.nn as nn
+import torch_npu
 from torch.nn.parameter import Parameter
 from vllm.config import get_current_vllm_config, get_current_vllm_config_or_none
 from vllm.distributed import divide, get_tensor_model_parallel_rank
@@ -342,6 +343,76 @@ class AscendMergedColumnParallelLinear(MergedColumnParallelLinear):
         return super().forward(input_)
 
 
+# Eager-only context for adaptive large-prefill W8A8 SP ReduceScatter.
+# Tuple: (hcom, tp_size, device_group, use_fused_mmrs, sp_pad).
+# Never set during torch.compile / ACLGraph capture or small/decode steps.
+_ADAPTIVE_PREFILL_MMRS_CTX: tuple[str, int, object, bool, int] | None = None
+
+
+def set_adaptive_prefill_mmrs_ctx(
+    ctx: tuple[str, int, object, bool, int] | None,
+) -> tuple[str, int, object, bool, int] | None:
+    global _ADAPTIVE_PREFILL_MMRS_CTX
+    prev = _ADAPTIVE_PREFILL_MMRS_CTX
+    _ADAPTIVE_PREFILL_MMRS_CTX = ctx
+    return prev
+
+
+def row_linear_w8a8_sp_rs(
+    layer: "AscendRowParallelLinear",
+    x: torch.Tensor,
+    hcom: str,
+    tp_size: int,
+    device_group,
+    *,
+    use_fused_mmrs: bool,
+    sp_pad: int = 0,
+) -> torch.Tensor:
+    """Bit-exact W8A8 row-parallel projection returning the SP token shard.
+
+    - For TP == 2: uses fused FRACTAL_NZ ``npu_mm_reduce_scatter_base`` (0-diff
+      bit-exact because two-rank addition has a unique order).
+    - For TP > 2 (e.g. TP == 4): uses ``npu_quant_matmul`` + ``reduce_scatter``
+      so reduction order stays 0-diff bit-exact with deterministic ``all_reduce``.
+    """
+    import torch.distributed as dist
+
+    if use_fused_mmrs:
+        if sp_pad > 0:
+            x = torch.nn.functional.pad(x, (0, 0, 0, sp_pad))
+        x_q, x_s = torch_npu.npu_dynamic_quant(x, dst_type=torch.int8)
+        return torch_npu.npu_mm_reduce_scatter_base(
+            x_q,
+            layer.weight,
+            hcom,
+            tp_size,
+            reduce_op="sum",
+            x1_scale=x_s.unsqueeze(-1),
+            x2_scale=layer.weight_scale_fp32.unsqueeze(0),
+            comm_turn=0,
+            output_dtype=torch.bfloat16,
+            comm_mode="aiv",
+        )
+
+    x_q, x_s = torch_npu.npu_dynamic_quant(x, dst_type=torch.int8)
+    y_local = torch_npu.npu_quant_matmul(
+        x_q,
+        layer.weight,
+        layer.weight_scale,
+        pertoken_scale=x_s,
+        output_dtype=torch.bfloat16,
+    )
+    if sp_pad > 0:
+        y_local = torch.nn.functional.pad(y_local, (0, 0, 0, sp_pad))
+    out_shard = torch.empty(
+        (y_local.shape[0] // tp_size, y_local.shape[1]),
+        dtype=y_local.dtype,
+        device=y_local.device,
+    )
+    dist.reduce_scatter_tensor(out_shard, y_local, group=device_group)
+    return out_shard
+
+
 class AscendRowParallelLinear(RowParallelLinear):
     """Linear layer with row parallelism.
     Use the MLP tensor parallelism group in the MLP module,
@@ -430,6 +501,50 @@ class AscendRowParallelLinear(RowParallelLinear):
 
         if _is_prequantized_input(input_):
             return apply_prequantized_row(self, input_)
+
+        if self.reduce_results and self.tp_size > 1 and not self.disable_tp:
+            mmrs_ctx = _ADAPTIVE_PREFILL_MMRS_CTX
+            if (
+                mmrs_ctx is not None
+                and self.input_is_parallel
+                and self.bias is None
+                and hasattr(self, "weight_scale_fp32")
+                and self.weight.dtype == torch.int8
+                and input_.ndim == 2
+                and input_.dtype == torch.bfloat16
+            ):
+                hcom, tp_size, device_group, use_fused_mmrs, sp_pad = mmrs_ctx
+                out_shard = row_linear_w8a8_sp_rs(
+                    self,
+                    input_,
+                    hcom,
+                    tp_size,
+                    device_group,
+                    use_fused_mmrs=use_fused_mmrs,
+                    sp_pad=sp_pad,
+                )
+                if not self.return_bias:
+                    return out_shard
+                return out_shard, None
+
+            from functools import partial
+
+            from vllm.distributed import split_tensor_along_last_dim
+            from vllm.model_executor.layers.linear import apply_flattened
+
+            if self.input_is_parallel:
+                input_parallel = input_
+            else:
+                split_input = split_tensor_along_last_dim(input_, num_partitions=self.tp_size)
+                input_parallel = split_input[self.tp_rank].contiguous()
+            bias_ = None if (self.tp_rank > 0 or self.skip_bias_add) else self.bias
+            apply = partial(self.quant_method.apply, self, bias=bias_)
+            output_parallel = apply_flattened(apply, input_parallel)
+            torch.ops.vllm.ascend_tp_all_reduce_inplace(output_parallel)
+            if not self.return_bias:
+                return output_parallel
+            output_bias = self.bias if self.skip_bias_add else None
+            return output_parallel, output_bias
 
         return super().forward(input_)
 

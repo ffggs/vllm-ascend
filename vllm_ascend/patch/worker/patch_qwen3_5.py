@@ -19,14 +19,27 @@
 
 import os
 from functools import wraps
+from itertools import islice
 
 import torch
+import torch.distributed as dist
+import torch_npu
+from vllm import envs
 from vllm.config import VllmConfig
 from vllm.distributed import tensor_model_parallel_all_gather
-from vllm.distributed.parallel_state import get_pp_group
+from vllm.distributed.parallel_state import get_pcp_group, get_pp_group, get_tp_group
+from vllm.forward_context import get_forward_context, is_forward_context_available
+from vllm.logger import logger
 from vllm.model_executor.layers.fusion.quant_activation import QuantizedActivation
 from vllm.model_executor.layers.mamba.gdn.qwen_gdn_linear_attn import QwenGatedDeltaNetAttention as _GDNBaseCls
-from vllm.model_executor.models.qwen3_5 import Qwen3_5DecoderLayer, Qwen3_5ForCausalLM, Qwen3_5MoeForCausalLM
+from vllm.model_executor.layers.quantization.utils.quant_utils import kInt8DynamicTokenSym
+from vllm.model_executor.models.qwen3_5 import (
+    Qwen3_5DecoderLayer,
+    Qwen3_5ForCausalLM,
+    Qwen3_5ForCausalLMBase,
+    Qwen3_5ForConditionalGeneration,
+    Qwen3_5MoeForCausalLM,
+)
 from vllm.model_executor.models.qwen3_next import Qwen3NextAttention, Qwen3NextSparseMoeBlock
 
 try:
@@ -42,6 +55,7 @@ from vllm_ascend.device.hardware_profile import HardwareCapability, get_current_
 from vllm_ascend.models.common.ops.fused_norm_quant import maybe_fused_add_norm_quant
 from vllm_ascend.models.common.ops.sequence_parallel import sp_all_gather, sp_reduce_scatter
 from vllm_ascend.ops.layernorm import AscendGemmaRMSNorm
+from vllm_ascend.ops.linear import row_linear_w8a8_sp_rs, set_adaptive_prefill_mmrs_ctx
 from vllm_ascend.models.qwen_gdn_recoverssm import (
     _uses_gdn_recoverssm,
     gdn_mamba_state_dtype_from_config,
@@ -470,6 +484,256 @@ def _patch_gdn_model_state_classmethods(target):
     target._gdn_recoverssm_state_patched = True
 
 
+_ADAPTIVE_PREFILL_SP_MIN_TOKENS = 4096
+_ADAPTIVE_PREFILL_SP_TP_SIZES = (2, 4, 8)
+
+
+def _has_prefill_forward_context() -> bool:
+    if not is_forward_context_available():
+        return False
+    attn_meta = get_forward_context().attn_metadata
+    if attn_meta is None:
+        return False
+    metas = attn_meta.values() if isinstance(attn_meta, dict) else (attn_meta,)
+    saw_meta = False
+    for meta in metas:
+        if meta is None:
+            continue
+        if hasattr(meta, "num_prefills"):
+            saw_meta = True
+            if meta.num_prefills <= 0:
+                return False
+    return saw_meta
+
+
+def _model_supports_adaptive_prefill_sp(model) -> bool:
+    cached = getattr(model, "_ascend_adaptive_prefill_sp_ok", None)
+    if cached is not None:
+        return cached
+    ok = True
+    if (
+        getattr(getattr(model, "config", None), "model_type", None) not in DENSE_SP_MODEL_TYPES
+        or getattr(model, "use_sequence_parallel", False)
+        or not get_current_hardware_profile().supports(HardwareCapability.QFA_INT8_PAGED_ATTENTION)
+        or not callable(getattr(torch_npu, "npu_mm_reduce_scatter_base", None))
+        or get_pp_group().world_size != 1
+        or get_pcp_group().world_size != 1
+        or get_tp_group().world_size not in _ADAPTIVE_PREFILL_SP_TP_SIZES
+    ):
+        ok = False
+    else:
+        for layer in islice(model.layers, model.start_layer, model.end_layer):
+            if (
+                not isinstance(layer, Qwen3_5DecoderLayer)
+                or getattr(layer, "layer_scale", False)
+                or isinstance(layer.mlp, Qwen3NextSparseMoeBlock)
+            ):
+                ok = False
+                break
+            attn_out_proj = (
+                layer.linear_attn.out_proj if layer.layer_type == "linear_attention" else layer.self_attn.o_proj
+            )
+            for proj in (attn_out_proj, layer.mlp.down_proj):
+                if (
+                    getattr(proj, "custom_op", None) is not None
+                    or getattr(proj, "bias", None) is not None
+                    or not getattr(proj, "reduce_results", False)
+                    or not getattr(proj, "input_is_parallel", False)
+                    or not hasattr(proj, "weight_scale_fp32")
+                    or getattr(getattr(proj, "weight", None), "dtype", None) != torch.int8
+                ):
+                    ok = False
+                    break
+            if not ok:
+                break
+    model._ascend_adaptive_prefill_sp_ok = ok
+    return ok
+
+
+def _all_gather_int8_activation(
+    q_local: torch.Tensor,
+    s_local: torch.Tensor,
+    padded_tokens: int,
+    full_num_tokens: int,
+    device_group,
+) -> QuantizedActivation:
+    q_full = torch.empty((padded_tokens, q_local.shape[1]), dtype=torch.int8, device=q_local.device)
+    s_full = torch.empty((padded_tokens,), dtype=torch.float32, device=s_local.device)
+    dist.all_gather_into_tensor(q_full, q_local.contiguous(), group=device_group)
+    dist.all_gather_into_tensor(s_full, s_local.contiguous(), group=device_group)
+    if padded_tokens != full_num_tokens:
+        q_full = q_full[:full_num_tokens]
+        s_full = s_full[:full_num_tokens]
+    return QuantizedActivation(
+        data=q_full,
+        scale=s_full,
+        orig_dtype=torch.bfloat16,
+        orig_shape=(full_num_tokens, q_local.shape[1]),
+        quant_key=kInt8DynamicTokenSym,
+    )
+
+
+def _run_qwen3_5_model_maybe_adaptive_sp(
+    model,
+    input_ids: torch.Tensor | None,
+    positions: torch.Tensor,
+    intermediate_tensors: IntermediateTensors | None = None,
+    inputs_embeds: torch.Tensor | None = None,
+):
+    if (
+        intermediate_tensors is not None
+        or getattr(model, "aux_hidden_state_layers", ())
+        or envs.VLLM_BATCH_INVARIANT
+        or torch.compiler.is_compiling()
+        or not _model_supports_adaptive_prefill_sp(model)
+    ):
+        return model(
+            input_ids=input_ids,
+            positions=positions,
+            intermediate_tensors=intermediate_tensors,
+            inputs_embeds=inputs_embeds,
+        )
+
+    tp_group = get_tp_group()
+    tp_size = tp_group.world_size
+    full_num_tokens = positions.shape[-1]
+    if (
+        full_num_tokens < _ADAPTIVE_PREFILL_SP_MIN_TOKENS
+        or torch.npu.is_current_stream_capturing()
+        or not _has_prefill_forward_context()
+    ):
+        return model(
+            input_ids=input_ids,
+            positions=positions,
+            intermediate_tensors=intermediate_tensors,
+            inputs_embeds=inputs_embeds,
+        )
+
+    hidden_states = inputs_embeds if inputs_embeds is not None else model.embed_input_ids(input_ids)
+    if (
+        hidden_states.ndim != 2
+        or hidden_states.dtype != torch.bfloat16
+        or hidden_states.shape[0] != full_num_tokens
+    ):
+        return model(
+            input_ids=input_ids,
+            positions=positions,
+            intermediate_tensors=intermediate_tensors,
+            inputs_embeds=hidden_states,
+        )
+
+    # TP == 2 fused FRACTAL_NZ npu_mm_reduce_scatter_base is 0-diff bit-exact
+    # with all_reduce; TP > 2 uses QBM + reduce_scatter for 0-diff parity.
+    use_fused_mmrs = tp_size == 2
+    logger.info_once(
+        "Adaptive large-prefill SP + INT8 AllGather active (tp=%d, T=%d, fused_mmrs=%s)",
+        tp_size,
+        full_num_tokens,
+        use_fused_mmrs,
+    )
+    tp_rank = tp_group.rank_in_group
+    device_group = tp_group.device_group
+    hcom = getattr(model, "_ascend_tp_hcom", None)
+    if hcom is None:
+        hcom = device_group._get_backend(torch.device("npu")).get_hccl_comm_name(tp_rank)
+        model._ascend_tp_hcom = hcom
+
+    sp_pad = (-full_num_tokens) % tp_size
+    padded_tokens = full_num_tokens + sp_pad
+    if sp_pad > 0:
+        hidden_states = torch.nn.functional.pad(hidden_states, (0, 0, 0, sp_pad))
+    chunk = padded_tokens // tp_size
+    hidden_states = hidden_states[tp_rank * chunk : (tp_rank + 1) * chunk].contiguous()
+    residual: torch.Tensor | None = None
+
+    for layer in islice(model.layers, model.start_layer, model.end_layer):
+        is_gdn = layer.layer_type == "linear_attention"
+        if residual is None:
+            residual = hidden_states
+            h_local = layer.input_layernorm(hidden_states)
+            q_local, s_local = torch_npu.npu_dynamic_quant(h_local, dst_type=torch.int8)
+        elif is_gdn:
+            h_local, residual = layer.input_layernorm(hidden_states, residual)
+            q_local, s_local = torch_npu.npu_dynamic_quant(h_local, dst_type=torch.int8)
+        else:
+            norm_out, residual = maybe_fused_add_norm_quant(
+                hidden_states, residual, layer.input_layernorm, layer.self_attn.qkv_proj
+            )
+            if isinstance(norm_out, QuantizedActivation):
+                q_local, s_local = norm_out.data, norm_out.scale
+            else:
+                q_local, s_local = torch_npu.npu_dynamic_quant(norm_out, dst_type=torch.int8)
+
+        qa_full = _all_gather_int8_activation(q_local, s_local, padded_tokens, full_num_tokens, device_group)
+
+        prev_ctx = set_adaptive_prefill_mmrs_ctx((hcom, tp_size, device_group, use_fused_mmrs, sp_pad))
+        try:
+            if is_gdn:
+                hidden_states = layer.linear_attn(hidden_states=qa_full)
+            else:
+                hidden_states = layer.self_attn(hidden_states=qa_full, positions=positions)
+        finally:
+            set_adaptive_prefill_mmrs_ctx(prev_ctx)
+
+        norm_out, residual = maybe_fused_add_norm_quant(
+            hidden_states, residual, layer.post_attention_layernorm, layer.mlp.gate_up_proj
+        )
+        if isinstance(norm_out, QuantizedActivation):
+            q_local, s_local = norm_out.data, norm_out.scale
+        else:
+            q_local, s_local = torch_npu.npu_dynamic_quant(norm_out, dst_type=torch.int8)
+
+        qa_full = _all_gather_int8_activation(q_local, s_local, padded_tokens, full_num_tokens, device_group)
+        gate_up, _ = layer.mlp.gate_up_proj(qa_full)
+        act = layer.mlp.act_fn(gate_up)
+        hidden_states = row_linear_w8a8_sp_rs(
+            layer.mlp.down_proj,
+            act,
+            hcom,
+            tp_size,
+            device_group,
+            use_fused_mmrs=use_fused_mmrs,
+            sp_pad=sp_pad,
+        )
+
+    hidden_states, _ = model.norm(hidden_states, residual)
+    out_full = torch.empty(
+        (padded_tokens, hidden_states.shape[1]),
+        dtype=hidden_states.dtype,
+        device=hidden_states.device,
+    )
+    dist.all_gather_into_tensor(out_full, hidden_states.contiguous(), group=device_group)
+    return out_full[:full_num_tokens] if sp_pad > 0 else out_full
+
+
+def _qwen3_5_causal_lm_forward_adaptive_sp(
+    self,
+    input_ids: torch.Tensor,
+    positions: torch.Tensor,
+    intermediate_tensors: IntermediateTensors | None = None,
+    inputs_embeds: torch.Tensor | None = None,
+    **kwargs: object,
+):
+    return _run_qwen3_5_model_maybe_adaptive_sp(
+        self.model, input_ids, positions, intermediate_tensors, inputs_embeds
+    )
+
+
+def _qwen3_5_cond_gen_forward_adaptive_sp(
+    self,
+    input_ids: torch.Tensor,
+    positions: torch.Tensor,
+    intermediate_tensors: IntermediateTensors | None = None,
+    inputs_embeds: torch.Tensor | None = None,
+    **kwargs: object,
+) -> torch.Tensor | IntermediateTensors:
+    if intermediate_tensors is not None:
+        inputs_embeds = None
+    return _run_qwen3_5_model_maybe_adaptive_sp(
+        self.language_model.model, input_ids, positions, intermediate_tensors, inputs_embeds
+    )
+
+
 # Apply this module's patches only where the standard worker patches load:
 # patch/worker/__init__.py imports this module exclusively under
 # STANDARD_WORKER_PATCHES, and utils.enable_sp reaches enable_dense_sp
@@ -485,6 +749,8 @@ if get_current_hardware_profile().supports(HardwareCapability.STANDARD_WORKER_PA
     # Qwen3.5-family FlashComm SP extension) and the dense-SP layer wiring.
     Qwen3_5DecoderLayer.__init__ = _qwen3_5_decoder_layer_init_with_dense_sp
     Qwen3_5DecoderLayer.forward = AscendQwen3_5DecoderLayer.forward
+    Qwen3_5ForCausalLMBase.forward = _qwen3_5_causal_lm_forward_adaptive_sp
+    Qwen3_5ForConditionalGeneration.forward = _qwen3_5_cond_gen_forward_adaptive_sp
 
     for _model_cls in (Qwen3_5ForCausalLM, Qwen3_5MoeForCausalLM, Qwen3NextForCausalLM):
         _patch_gdn_model_state_classmethods(_model_cls)
