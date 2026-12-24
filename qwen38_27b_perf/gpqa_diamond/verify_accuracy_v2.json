@@ -1,0 +1,12 @@
+{
+  "pairs": 792,
+  "questions": 198,
+  "baseline": 713,
+  "target": 715,
+  "delta_pp": 0.25252525252525254,
+  "cluster_bootstrap_95_pp": [
+    -1.5151515151515151,
+    2.0202020202020203
+  ],
+  "noninferiority_supported": null
+}

@@ -1,0 +1,105 @@
+{
+  "family": "A3",
+  "hardware_id": "A3-syn-21:Atlas800I-A3-Ascend910-9382-ascend910_9391:dies=12,13,14,15(4dies,NPU6-SIO+NPU7-SIO,HCCS_SW)",
+  "soc": "Ascend910_9382",
+  "revision": "b5d9af56f49be0278e726ae3328e0d4229ee0fdd",
+  "source": "device",
+  "checks": {
+    "build_load": {
+      "status": "pass",
+      "file": "../../../patches/patch_replay.log"
+    },
+    "accuracy_state": {
+      "status": "pass",
+      "file": "../../vllm_port/final/final.json"
+    },
+    "dispatch_tests": {
+      "status": "pass",
+      "file": "../../../patches/dispatch_and_l1_tests.log"
+    }
+  },
+  "changes": [
+    {
+      "optimization_id": "opt_lmhead_nz",
+      "path": "optimized",
+      "optimized_calls": 5,
+      "fallback_calls": 0,
+      "reason": "FRACTAL_NZ lm_head 在 target + 4 MTP draft 步全部命中（100% 命中，0 次 ND 回退）",
+      "file": "../../vllm_port/final/profiles/out/exact_step_activation.txt"
+    },
+    {
+      "optimization_id": "opt_local_argmax",
+      "path": "optimized",
+      "optimized_calls": 4,
+      "fallback_calls": 0,
+      "reason": "MTP 贪心草稿采样全部命中本地 TP ArgMaxWithValue（每步 4/4 次）",
+      "file": "../../vllm_port/final/profiles/out/exact_step_activation.txt"
+    },
+    {
+      "optimization_id": "opt_gemma_norm_preadd",
+      "path": "optimized",
+      "optimized_calls": 167,
+      "fallback_calls": 0,
+      "reason": "AscendGemmaRMSNorm 预缓存 1+w 权重，每步消除 167 次 Add（177->10）",
+      "file": "../../vllm_port/final/profiles/out/exact_step_activation.txt"
+    },
+    {
+      "optimization_id": "opt_cos_sin_hoist",
+      "path": "optimized",
+      "optimized_calls": 20,
+      "fallback_calls": 0,
+      "reason": "split_qkv_rmsnorm_mrope 直接传入 positions 与 weight_offset=1.0，每步消除 20 次 Index 与 20 次 IndexCheck",
+      "file": "../../vllm_port/final/profiles/out/exact_step_activation.txt"
+    },
+    {
+      "optimization_id": "opt_gdn_shared_norm_quant",
+      "path": "optimized",
+      "optimized_calls": 48,
+      "fallback_calls": 0,
+      "reason": "48 层 GDN 共享 bit-exact ascend_shared_dynamic_quant_int8，每步精确消除 48 次 DynamicQuant（280->232）",
+      "file": "../../vllm_port/final/profiles/out/exact_step_activation.txt"
+    },
+    {
+      "optimization_id": "opt_gdn_hoist_cache_indices",
+      "path": "optimized",
+      "optimized_calls": 77,
+      "fallback_calls": 0,
+      "reason": "每步提升 GDN conv/state 索引切片与 int32 转换至 attn_metadata 缓存，每步消除 77 次 Slice（80->3）",
+      "file": "../../vllm_port/final/profiles/out/exact_step_activation.txt"
+    },
+    {
+      "optimization_id": "opt_qfa_kv_scatter_fused",
+      "path": "optimized",
+      "optimized_calls": 20,
+      "fallback_calls": 0,
+      "reason": "QFA 三合一融合算子 scatter_kv_and_descale 100% 替代原有 3 次分散写入（每步 60->20 次启动）",
+      "file": "../../vllm_port/final/profiles/out/exact_step_activation.txt"
+    },
+    {
+      "optimization_id": "opt_qfa_direct_out",
+      "path": "optimized",
+      "optimized_calls": 13,
+      "fallback_calls": 0,
+      "reason": "flashinfer.quant_flash_attn 直接传入 out=(out_slice, empty_lse) 原地写入，QFA 后 TensorMove 全部归零（13->0）",
+      "file": "../../vllm_port/final/profiles/out/exact_step_activation.txt"
+    },
+    {
+      "optimization_id": "opt_inplace_row_all_reduce",
+      "path": "optimized",
+      "optimized_calls": 140,
+      "fallback_calls": 0,
+      "reason": "RowParallelLinear 与词表嵌入层新分配输出直接执行原地 TP AllReduce，每步消除 134 次冗余 TensorMove（总 TensorMove 157->4）",
+      "file": "../../vllm_port/final/profiles/out/exact_step_activation.txt"
+    },
+    {
+      "optimization_id": "opt_prefill_adaptive_sp_mmrs",
+      "path": "optimized",
+      "optimized_calls": 128,
+      "fallback_calls": 0,
+      "reason": "纯/混合大预填充（T>=4096）自适应序列并行：INT8 AllGather + TP=4 位等价 QBM+ReduceScatter（128/128 命中，16K TTFT -12.7%）",
+      "file": "../../vllm_port/final/profiles/out/exact_step_activation.txt"
+    }
+  ],
+  "tuned": "../../stock/tuned.json",
+  "final": "../../vllm_port/final/final.json"
+}

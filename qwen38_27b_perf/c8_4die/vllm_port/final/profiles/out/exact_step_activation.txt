@@ -1,0 +1,29 @@
+=== c8_4die (C=32) RELEASE HEAD v2 EXACT COMPLETE-STEP & 16K PREFILL ACTIVATION PROOF ===
+Decode complete steps: stock=1, final=1
+  Total decode kernel launches/step: 2167.0 -> 1666.0 (delta=-501.0, -23.1%)
+  lm_head ND: 5.0 (3.053ms) -> 0.0 (0.000ms)
+  lm_head NZ: 0.0 (0.000ms) -> 5.0 (2.694ms)
+  QFA->TMove: 13.0 -> 0.0
+  [Decode]  Add                              | S:  177.0 ( 0.344ms) -> F:   10.0 ( 0.026ms) | dCnt=-167.0 dMs= -0.318
+  [Decode]  DynamicQuant                     | S:  280.0 ( 2.799ms) -> F:  232.0 ( 2.349ms) | dCnt= -48.0 dMs= -0.450
+  [Decode]  Index                            | S:   26.0 ( 0.893ms) -> F:    6.0 ( 0.079ms) | dCnt= -20.0 dMs= -0.814
+  [Decode]  IndexCheck                       | S:   27.0 ( 0.296ms) -> F:    7.0 ( 0.068ms) | dCnt= -20.0 dMs= -0.228
+  [Decode]  TensorMove                       | S:  157.0 ( 1.183ms) -> F:    4.0 ( 0.043ms) | dCnt=-153.0 dMs= -1.140
+  [Decode]  Slice                            | S:   80.0 ( 0.314ms) -> F:    3.0 ( 0.014ms) | dCnt= -77.0 dMs= -0.300
+  [Decode]  _scatter_kv_and_descale_kernel   | S:    0.0 ( 0.000ms) -> F:   20.0 ( 0.182ms) | dCnt= +20.0 dMs= +0.182
+  [Decode]  _scatter_kv_payload_kernel       | S:   40.0 ( 0.295ms) -> F:    0.0 ( 0.000ms) | dCnt= -40.0 dMs= -0.295
+  [Decode]  _scatter_k_descale_kernel        | S:   20.0 ( 0.211ms) -> F:    0.0 ( 0.000ms) | dCnt= -20.0 dMs= -0.211
+  [Decode]  ArgMaxWithValue                  | S:    0.0 ( 0.000ms) -> F:    4.0 ( 0.069ms) | dCnt=  +4.0 dMs= +0.069
+  [Decode]  hcom_allGather_                  | S:   17.0 ( 1.103ms) -> F:   17.0 ( 0.518ms) | dCnt=  +0.0 dMs= -0.585
+  [Decode]  hcom_allReduce_                  | S:  150.0 ( 7.633ms) -> F:  150.0 ( 7.334ms) | dCnt=  +0.0 dMs= -0.299
+  [Decode]  MatMulV2                         | S:    5.0 ( 3.053ms) -> F:    5.0 ( 2.694ms) | dCnt=  +0.0 dMs= -0.359
+--- 16K Prefill Key Ops ---
+  [Prefill] hcom_reduceScatter_              | S:    0 (  0.000ms) -> F:  128 ( 94.573ms) | dCnt= +128 dMs= +94.573
+  [Prefill] hcom_allGather_                  | S:    6 (  1.660ms) -> F:  391 ( 44.326ms) | dCnt= +385 dMs= +42.666
+  [Prefill] hcom_allReduce_                  | S:  264 (207.545ms) -> F:  136 ( 35.849ms) | dCnt= -128 dMs=-171.696
+  [Prefill] TensorMove                       | S:  304 ( 29.463ms) -> F:    6 (  0.565ms) | dCnt= -298 dMs= -28.898
+  [Prefill] DynamicQuant                     | S:  524 ( 46.565ms) -> F:  428 ( 25.240ms) | dCnt=  -96 dMs= -21.325
+  [Prefill] AddRmsNormDynamicQuant           | S:  162 ( 48.648ms) -> F:  162 ( 20.392ms) | dCnt=   +0 dMs= -28.256
+  [Prefill] Index                            | S:   46 (  5.765ms) -> F:   12 (  0.106ms) | dCnt=  -34 dMs=  -5.659
+  [Prefill] IndexCheck                       | S:   48 (  0.748ms) -> F:   14 (  0.034ms) | dCnt=  -34 dMs=  -0.714
+  [Prefill] _scatter_kv_and_descale_kernel   | S:    0 (  0.000ms) -> F:   34 (  2.999ms) | dCnt=  +34 dMs=  +2.999

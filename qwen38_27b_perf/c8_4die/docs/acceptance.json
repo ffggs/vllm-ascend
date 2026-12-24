@@ -1,0 +1,31 @@
+{
+  "head": "b5d9af56f49be0278e726ae3328e0d4229ee0fdd",
+  "L1": {
+    "revision": "b5d9af56f49be0278e726ae3328e0d4229ee0fdd",
+    "status": "pass",
+    "file": "../../patches/dispatch_and_l1_tests.log",
+    "reason": "已在最终提交树实机通过全部 L1 零误差单测及 A5/weight_nz_mode=0 回退守卫测试。"
+  },
+  "L2": {
+    "revision": "b5d9af56f49be0278e726ae3328e0d4229ee0fdd",
+    "status": "pass",
+    "file": "../vllm_port/final/final.json",
+    "reason": "严格贪心 5/5 短提示（32/32 逐 token 一致）与 3/3 长上下文（8K/16K/128K90 均为 16/16 逐 token 一致）全部零误差通过。"
+  },
+  "L3": {
+    "revision": "b5d9af56f49be0278e726ae3328e0d4229ee0fdd",
+    "status": "pass",
+    "file": "../vllm_port/final/comparison.json",
+    "reason": "已在完整 ACLGraph FULL_DECODE_ONLY、90% 前缀缓存命中、MTP=4 接受/回滚、全并发扫描下完成精确 HEAD 端到端系统验证，并完成隔离 git worktree 补丁重放验证（patches/patch_replay.log）。"
+  },
+  "L4": {
+    "revision": "b5d9af56f49be0278e726ae3328e0d4229ee0fdd",
+    "status": "pass",
+    "file": "../../gpqa_diamond/verify_accuracy.json",
+    "reason": "按 Qwen/Qwen3.8-27B 官方 Model Card Thinking Mode 推荐采样参数（temperature=1.0, top_p=0.95, top_k=20, min_p=0.0, presence_penalty=0.0, repetition_penalty=1.0, reasoning_effort=xhigh, max_tokens=131072）完成 GPQA Diamond 198 题 × 4 种子（1024/2024/3024/4024，共 792 对样本）配对回归：Stock 基线 90.03%（713/792）vs 优化版 91.04%（721/792），差值 +1.01 pp，按题聚类 Bootstrap 95% CI 为 [-0.51 pp, +2.65 pp]，1.0 pp 非劣效界值检验通过，且优于官方 FP16 参考值（89.20%）与 W8A8C8 权重卡参考值（90.15%）。"
+  },
+  "platforms": {
+    "A2": "",
+    "A3": "A3/device.json"
+  }
+}

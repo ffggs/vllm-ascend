@@ -1,0 +1,3418 @@
+diff --git a/csrc/attention/add_rms_norm_bf16_dynamic_quant/CMakeLists.txt b/csrc/attention/add_rms_norm_bf16_dynamic_quant/CMakeLists.txt
+new file mode 100644
+index 000000000..0dbf019c0
+--- /dev/null
++++ b/csrc/attention/add_rms_norm_bf16_dynamic_quant/CMakeLists.txt
+@@ -0,0 +1,2 @@
++# SPDX-License-Identifier: Apache-2.0
++add_subdirectory(op_host)
+diff --git a/csrc/attention/add_rms_norm_bf16_dynamic_quant/add_rms_norm_bf16_dynamic_quant_torch_adpt.h b/csrc/attention/add_rms_norm_bf16_dynamic_quant/add_rms_norm_bf16_dynamic_quant_torch_adpt.h
+new file mode 100644
+index 000000000..d610e8d78
+--- /dev/null
++++ b/csrc/attention/add_rms_norm_bf16_dynamic_quant/add_rms_norm_bf16_dynamic_quant_torch_adpt.h
+@@ -0,0 +1,52 @@
++// SPDX-License-Identifier: Apache-2.0
++#pragma once
++
++#include "../../aclnn_torch_adapter/op_api_common.h"
++#include <acl/acl_rt.h>
++#include <torch_npu/csrc/core/npu/NPUGuard.h>
++#include <cstdint>
++#include <tuple>
++
++namespace vllm_ascend {
++using at::Tensor;
++
++inline std::tuple<Tensor, Tensor, Tensor> addRmsNormBf16DynamicQuant(
++    const Tensor& x1, const Tensor& x2, const Tensor& gamma, double eps) {
++    TORCH_CHECK(x1.dim() == 2 && x2.dim() == 2 && x1.sizes() == x2.sizes() &&
++                    x1.scalar_type() == at::kBFloat16 && x2.scalar_type() == at::kBFloat16 &&
++                    gamma.dim() == 1 && gamma.size(0) == x1.size(1) && gamma.scalar_type() == at::kBFloat16,
++                "add_rms_norm_bf16_dynamic_quant expects 2D bf16 x1, x2 [M, D] and 1D bf16 gamma [D]");
++    const int64_t numRows = x1.size(0);
++    const int64_t numCols = x1.size(1);
++    TORCH_CHECK(numCols > 0 && (numCols % 64) == 0 && numCols <= 8192,
++                "add_rms_norm_bf16_dynamic_quant unsupported hidden dim: ", numCols);
++
++    c10_npu::NPUGuard guard(x1.device());
++    Tensor x1Contig = x1.contiguous();
++    Tensor x2Contig = x2.contiguous();
++    Tensor gContig = gamma.contiguous();
++    Tensor y = at::empty({numRows, numCols}, x1.options().dtype(at::kChar));
++    Tensor scale = at::empty({numRows}, x1.options().dtype(at::kFloat));
++    Tensor xOut = at::empty({numRows, numCols}, x1.options().dtype(at::kBFloat16));
++    if (numRows == 0) {
++        return std::make_tuple(y, scale, xOut);
++    }
++
++    uint32_t vectorCores = 0;
++    const auto status = aclrtGetResInCurrentThread(ACL_RT_DEV_RES_VECTOR_CORE, &vectorCores);
++    TORCH_CHECK(status == ACL_SUCCESS && vectorCores > 0, "Could not query available AIV cores: ", status);
++    const int64_t availableAiv = vectorCores;
++    EXEC_NPU_CMD(aclnnAddRmsNormBf16DynamicQuant, x1Contig, x2Contig, gContig, eps, availableAiv, y, scale, xOut);
++    return std::make_tuple(y, scale, xOut);
++}
++
++inline std::tuple<Tensor, Tensor, Tensor> addRmsNormBf16DynamicQuantMeta(
++    const Tensor& x1, const Tensor&, const Tensor&, double) {
++    const int64_t numRows = x1.size(0);
++    const int64_t numCols = x1.size(1);
++    return std::make_tuple(
++        at::empty({numRows, numCols}, x1.options().dtype(at::kChar)),
++        at::empty({numRows}, x1.options().dtype(at::kFloat)),
++        at::empty({numRows, numCols}, x1.options().dtype(at::kBFloat16)));
++}
++}  // namespace vllm_ascend
+diff --git a/csrc/attention/add_rms_norm_bf16_dynamic_quant/op_host/CMakeLists.txt b/csrc/attention/add_rms_norm_bf16_dynamic_quant/op_host/CMakeLists.txt
+new file mode 100644
+index 000000000..bac3949c0
+--- /dev/null
++++ b/csrc/attention/add_rms_norm_bf16_dynamic_quant/op_host/CMakeLists.txt
+@@ -0,0 +1,18 @@
++# SPDX-License-Identifier: Apache-2.0
++add_op_to_compiled_list()
++
++if(BUILD_OPEN_PROJECT)
++    target_sources(op_host_aclnn PRIVATE add_rms_norm_bf16_dynamic_quant_def.cpp)
++endif()
++
++add_ops_compile_options(
++    OP_NAME AddRmsNormBf16DynamicQuant
++    OPTIONS --cce-auto-sync=off -D__ASC_FTZ__ -Wno-deprecated-declarations
++)
++
++if(NOT BUILD_OPS_RTY_KERNEL)
++    add_modules_sources_with_soc(OPTYPE add_rms_norm_bf16_dynamic_quant ACLNNTYPE aclnn)
++    target_include_directories(${OPHOST_NAME}_tiling_obj PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
++endif()
++
++add_ops_tiling_keys(OP_NAME AddRmsNormBf16DynamicQuant COMPUTE_UNIT ascend910_93 TILING_KEYS 0)
+diff --git a/csrc/attention/add_rms_norm_bf16_dynamic_quant/op_host/add_rms_norm_bf16_dynamic_quant_def.cpp b/csrc/attention/add_rms_norm_bf16_dynamic_quant/op_host/add_rms_norm_bf16_dynamic_quant_def.cpp
+new file mode 100644
+index 000000000..cb2068326
+--- /dev/null
++++ b/csrc/attention/add_rms_norm_bf16_dynamic_quant/op_host/add_rms_norm_bf16_dynamic_quant_def.cpp
+@@ -0,0 +1,50 @@
++// SPDX-License-Identifier: Apache-2.0
++#include "register/op_def_registry.h"
++
++namespace ops {
++class AddRmsNormBf16DynamicQuant : public OpDef {
++public:
++    explicit AddRmsNormBf16DynamicQuant(const char* name) : OpDef(name) {
++        this->Input("x1")
++            .ParamType(REQUIRED)
++            .DataType({ge::DT_BF16})
++            .Format({ge::FORMAT_ND})
++            .UnknownShapeFormat({ge::FORMAT_ND})
++            .AutoContiguous();
++        this->Input("x2")
++            .ParamType(REQUIRED)
++            .DataType({ge::DT_BF16})
++            .Format({ge::FORMAT_ND})
++            .UnknownShapeFormat({ge::FORMAT_ND})
++            .AutoContiguous();
++        this->Input("gamma")
++            .ParamType(REQUIRED)
++            .DataType({ge::DT_BF16})
++            .Format({ge::FORMAT_ND})
++            .UnknownShapeFormat({ge::FORMAT_ND})
++            .AutoContiguous();
++        this->Output("y")
++            .ParamType(REQUIRED)
++            .DataType({ge::DT_INT8})
++            .Format({ge::FORMAT_ND})
++            .UnknownShapeFormat({ge::FORMAT_ND})
++            .AutoContiguous();
++        this->Output("scale")
++            .ParamType(REQUIRED)
++            .DataType({ge::DT_FLOAT})
++            .Format({ge::FORMAT_ND})
++            .UnknownShapeFormat({ge::FORMAT_ND})
++            .AutoContiguous();
++        this->Output("x_out")
++            .ParamType(REQUIRED)
++            .DataType({ge::DT_BF16})
++            .Format({ge::FORMAT_ND})
++            .UnknownShapeFormat({ge::FORMAT_ND})
++            .AutoContiguous();
++        this->Attr("eps").AttrType(REQUIRED).Float(1.0e-6f);
++        this->Attr("aiv_limit").AttrType(REQUIRED).Int(0);
++        this->AICore().AddConfig("ascend910_93");
++    }
++};
++OP_ADD(AddRmsNormBf16DynamicQuant);
++}  // namespace ops
+diff --git a/csrc/attention/add_rms_norm_bf16_dynamic_quant/op_host/add_rms_norm_bf16_dynamic_quant_infershape.cpp b/csrc/attention/add_rms_norm_bf16_dynamic_quant/op_host/add_rms_norm_bf16_dynamic_quant_infershape.cpp
+new file mode 100644
+index 000000000..bce1ad530
+--- /dev/null
++++ b/csrc/attention/add_rms_norm_bf16_dynamic_quant/op_host/add_rms_norm_bf16_dynamic_quant_infershape.cpp
+@@ -0,0 +1,30 @@
++// SPDX-License-Identifier: Apache-2.0
++#include "register/op_impl_registry.h"
++
++namespace {
++ge::graphStatus inferShape(gert::InferShapeContext* context) {
++    const auto* x1Shape = context->GetInputShape(0);
++    auto* yShape = context->GetOutputShape(0);
++    auto* sShape = context->GetOutputShape(1);
++    auto* xOutShape = context->GetOutputShape(2);
++    if (x1Shape == nullptr || yShape == nullptr || sShape == nullptr || xOutShape == nullptr ||
++        x1Shape->GetDimNum() != 2) {
++        return ge::GRAPH_FAILED;
++    }
++    const int64_t numRows = x1Shape->GetDim(0);
++    const int64_t numCols = x1Shape->GetDim(1);
++    *yShape = gert::Shape({numRows, numCols});
++    *sShape = gert::Shape({numRows});
++    *xOutShape = gert::Shape({numRows, numCols});
++    return ge::GRAPH_SUCCESS;
++}
++
++ge::graphStatus inferDataType(gert::InferDataTypeContext* context) {
++    context->SetOutputDataType(0, ge::DT_INT8);
++    context->SetOutputDataType(1, ge::DT_FLOAT);
++    context->SetOutputDataType(2, ge::DT_BF16);
++    return ge::GRAPH_SUCCESS;
++}
++}  // namespace
++
++IMPL_OP_INFERSHAPE(AddRmsNormBf16DynamicQuant).InferShape(inferShape).InferDataType(inferDataType);
+diff --git a/csrc/attention/add_rms_norm_bf16_dynamic_quant/op_host/add_rms_norm_bf16_dynamic_quant_tiling.cpp b/csrc/attention/add_rms_norm_bf16_dynamic_quant/op_host/add_rms_norm_bf16_dynamic_quant_tiling.cpp
+new file mode 100644
+index 000000000..cde244817
+--- /dev/null
++++ b/csrc/attention/add_rms_norm_bf16_dynamic_quant/op_host/add_rms_norm_bf16_dynamic_quant_tiling.cpp
+@@ -0,0 +1,72 @@
++// SPDX-License-Identifier: Apache-2.0
++#include "register/op_impl_registry.h"
++#include "add_rms_norm_bf16_dynamic_quant_tiling.h"
++#include "tiling/platform/platform_ascendc.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace optiling {
++namespace {
++ge::graphStatus tileAddRmsNormBf16DynamicQuant(gert::TilingContext* context) {
++    auto* x1Shape = context->GetInputShape(0);
++    auto* x2Shape = context->GetInputShape(1);
++    auto* gShape = context->GetInputShape(2);
++    auto* attrs = context->GetAttrs();
++    auto* platformInfo = context->GetPlatformInfo();
++    if (x1Shape == nullptr || x2Shape == nullptr || gShape == nullptr ||
++        attrs == nullptr || platformInfo == nullptr) {
++        return ge::GRAPH_FAILED;
++    }
++    const auto* eps = attrs->GetAttrPointer<float>(0);
++    const auto* aivLimit = attrs->GetInt(1);
++    if (eps == nullptr || aivLimit == nullptr || *aivLimit <= 0) {
++        return ge::GRAPH_FAILED;
++    }
++    const auto& s1 = x1Shape->GetStorageShape();
++    const auto& s2 = x2Shape->GetStorageShape();
++    if (s1.GetDimNum() != 2 || s2.GetDimNum() != 2) {
++        return ge::GRAPH_FAILED;
++    }
++    const int64_t numRows = s1.GetDim(0);
++    const int64_t numCols = s1.GetDim(1);
++    if (numRows <= 0 || numCols <= 0 || (numCols % 64) != 0 || numCols > 8192 ||
++        s2.GetDim(0) != numRows || s2.GetDim(1) != numCols ||
++        gShape->GetStorageShape().GetShapeSize() != numCols) {
++        return ge::GRAPH_FAILED;
++    }
++
++    auto platform = platform_ascendc::PlatformAscendC(platformInfo);
++    const int64_t maxAiv = std::min<int64_t>(platform.GetCoreNumAiv(), *aivLimit);
++    if (maxAiv <= 0) {
++        return ge::GRAPH_FAILED;
++    }
++    const int64_t coreNum = std::min<int64_t>(numRows, maxAiv);
++    const int64_t rowPerTailCore = numRows / coreNum;
++    const int64_t headCoreNum = numRows % coreNum;
++    const int64_t rowPerHeadCore = (headCoreNum > 0) ? (rowPerTailCore + 1) : rowPerTailCore;
++
++    AddRmsNormBf16DynamicQuantTilingData data;
++    data.set_numRows(static_cast<int32_t>(numRows));
++    data.set_numCols(static_cast<int32_t>(numCols));
++    data.set_coreNum(static_cast<int32_t>(coreNum));
++    data.set_headCoreNum(static_cast<int32_t>(headCoreNum));
++    data.set_rowPerHeadCore(static_cast<int32_t>(rowPerHeadCore));
++    data.set_rowPerTailCore(static_cast<int32_t>(rowPerTailCore));
++    data.set_eps(*eps);
++
++    auto* raw = context->GetRawTilingData();
++    auto* workspace = context->GetWorkspaceSizes(1);
++    if (raw == nullptr || raw->GetCapacity() < data.GetDataSize() || workspace == nullptr) {
++        return ge::GRAPH_FAILED;
++    }
++    data.SaveToBuffer(raw->GetData(), raw->GetCapacity());
++    raw->SetDataSize(data.GetDataSize());
++    workspace[0] = 0;
++    context->SetBlockDim(static_cast<uint32_t>(coreNum));
++    context->SetTilingKey(0);
++    return ge::GRAPH_SUCCESS;
++}
++}  // namespace
++
++IMPL_OP_OPTILING(AddRmsNormBf16DynamicQuant).Tiling(tileAddRmsNormBf16DynamicQuant);
++}  // namespace optiling
+diff --git a/csrc/attention/add_rms_norm_bf16_dynamic_quant/op_host/add_rms_norm_bf16_dynamic_quant_tiling.h b/csrc/attention/add_rms_norm_bf16_dynamic_quant/op_host/add_rms_norm_bf16_dynamic_quant_tiling.h
+new file mode 100644
+index 000000000..e4bb6a96c
+--- /dev/null
++++ b/csrc/attention/add_rms_norm_bf16_dynamic_quant/op_host/add_rms_norm_bf16_dynamic_quant_tiling.h
+@@ -0,0 +1,17 @@
++// SPDX-License-Identifier: Apache-2.0
++#pragma once
++
++#include "register/tilingdata_base.h"
++
++namespace optiling {
++BEGIN_TILING_DATA_DEF(AddRmsNormBf16DynamicQuantTilingData)
++TILING_DATA_FIELD_DEF(int32_t, numRows);
++TILING_DATA_FIELD_DEF(int32_t, numCols);
++TILING_DATA_FIELD_DEF(int32_t, coreNum);
++TILING_DATA_FIELD_DEF(int32_t, headCoreNum);
++TILING_DATA_FIELD_DEF(int32_t, rowPerHeadCore);
++TILING_DATA_FIELD_DEF(int32_t, rowPerTailCore);
++TILING_DATA_FIELD_DEF(float, eps);
++END_TILING_DATA_DEF;
++REGISTER_TILING_DATA_CLASS(AddRmsNormBf16DynamicQuant, AddRmsNormBf16DynamicQuantTilingData)
++}  // namespace optiling
+diff --git a/csrc/attention/add_rms_norm_bf16_dynamic_quant/op_kernel/add_rms_norm_bf16_dynamic_quant.cpp b/csrc/attention/add_rms_norm_bf16_dynamic_quant/op_kernel/add_rms_norm_bf16_dynamic_quant.cpp
+new file mode 100644
+index 000000000..3ba4cd112
+--- /dev/null
++++ b/csrc/attention/add_rms_norm_bf16_dynamic_quant/op_kernel/add_rms_norm_bf16_dynamic_quant.cpp
+@@ -0,0 +1,275 @@
++// SPDX-License-Identifier: Apache-2.0
++#include "add_rms_norm_bf16_dynamic_quant_tiling_data.h"
++#include "kernel_operator.h"
++#include <cstdint>
++
++using namespace AscendC;
++
++namespace {
++constexpr uint32_t kElemPerRepFp32 = 64u;
++constexpr uint32_t kMaxRepeat = 255u;
++constexpr float kInt8Max = 127.0f;
++constexpr float kInvInt8Max = 1.0f / 127.0f;
++constexpr int32_t kScaleChunk = 64;
++
++__aicore__ inline void ReduceSumCANN(const LocalTensor<float>& dst, const LocalTensor<float>& src,
++                                     const LocalTensor<float>& work, uint32_t count) {
++    const uint32_t repeatTimes = count / kElemPerRepFp32;
++    BinaryRepeatParams repeatParams;
++    repeatParams.src0RepStride = 8;
++    repeatParams.src0BlkStride = 1;
++    repeatParams.src1RepStride = 0;
++    repeatParams.src1BlkStride = 1;
++    repeatParams.dstRepStride = 0;
++    repeatParams.dstBlkStride = 1;
++    Duplicate(work, 0.0f, kElemPerRepFp32);
++    PipeBarrier<PIPE_V>();
++    if (repeatTimes > 0) {
++        Add(work, src, work, kElemPerRepFp32, static_cast<uint8_t>(repeatTimes), repeatParams);
++        PipeBarrier<PIPE_V>();
++    }
++    WholeReduceSum(dst, work, kElemPerRepFp32, 1, 1, 1, 8);
++}
++
++__aicore__ inline void ReduceMaxInplaceFp32(const LocalTensor<float>& src, uint32_t count) {
++    uint64_t reps = count >> 6;
++    uint64_t offsets = reps << 6;
++    uint64_t rems = count & 0x3fu;
++    if (reps > 1) {
++        Max(src, src[kElemPerRepFp32], src, kElemPerRepFp32, static_cast<uint8_t>(reps - 1), {1, 1, 1, 0, 8, 0});
++        PipeBarrier<PIPE_V>();
++    }
++    if (rems > 0 && offsets > 0) {
++        Max(src, src[offsets], src, static_cast<uint64_t>(rems), 1, {1, 1, 1, 0, 8, 0});
++        PipeBarrier<PIPE_V>();
++    }
++    uint32_t mask = (reps > 0) ? kElemPerRepFp32 : count;
++    WholeReduceMax(src, src, mask, 1, 8, 1, 8);
++}
++
++class AddRmsNormBf16DynamicQuantKernel {
++public:
++    __aicore__ inline void Init(GM_ADDR x1, GM_ADDR x2, GM_ADDR gamma, GM_ADDR y, GM_ADDR scale, GM_ADDR xOut,
++                                const AddRmsNormBf16DynamicQuantTilingData* __restrict tiling, TPipe* pipe) {
++        pPipe = pipe;
++        numCols = static_cast<uint32_t>(tiling->numCols);
++        reloadResidualBf16 = (tiling->numRows <= 48);
++        eps = tiling->eps;
++        avgFactor = 1.0f / static_cast<float>(numCols);
++        uint32_t blockIdx = GetBlockIdx();
++        int64_t startRow = 0;
++        if (blockIdx < static_cast<uint32_t>(tiling->headCoreNum)) {
++            rowCount = tiling->rowPerHeadCore;
++            startRow = static_cast<int64_t>(blockIdx) * tiling->rowPerHeadCore;
++        } else {
++            rowCount = tiling->rowPerTailCore;
++            startRow = static_cast<int64_t>(tiling->headCoreNum) * tiling->rowPerHeadCore +
++                       static_cast<int64_t>(blockIdx - static_cast<uint32_t>(tiling->headCoreNum)) *
++                           tiling->rowPerTailCore;
++        }
++
++        const uint64_t totalElems = static_cast<uint64_t>(rowCount) * numCols;
++        x1Gm.SetGlobalBuffer(reinterpret_cast<__gm__ bfloat16_t*>(x1) + startRow * numCols, totalElems);
++        x2Gm.SetGlobalBuffer(reinterpret_cast<__gm__ bfloat16_t*>(x2) + startRow * numCols, totalElems);
++        gammaGm.SetGlobalBuffer(reinterpret_cast<__gm__ bfloat16_t*>(gamma), numCols);
++        yGm.SetGlobalBuffer(reinterpret_cast<__gm__ int8_t*>(y) + startRow * numCols, totalElems);
++        scaleGm.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(scale) + startRow,
++                                static_cast<uint64_t>(rowCount));
++        xOutGm.SetGlobalBuffer(reinterpret_cast<__gm__ bfloat16_t*>(xOut) + startRow * numCols, totalElems);
++
++        pPipe->InitBuffer(inQueueX1, 2, numCols * sizeof(bfloat16_t));
++        pPipe->InitBuffer(inQueueX2, 2, numCols * sizeof(bfloat16_t));
++        pPipe->InitBuffer(outQueueY, 2, numCols * sizeof(int8_t));
++        pPipe->InitBuffer(outQueueX, 2, numCols * sizeof(bfloat16_t));
++        pPipe->InitBuffer(scaleQueue, 2, kScaleChunk * sizeof(float));
++        pPipe->InitBuffer(gammaBuf, numCols * sizeof(float));
++        pPipe->InitBuffer(xFp32Buf, numCols * sizeof(float));
++        pPipe->InitBuffer(tmpFp32Buf, numCols * sizeof(float));
++        pPipe->InitBuffer(constBuf, 256u * sizeof(float));
++    }
++
++    __aicore__ inline void Process() {
++        if (rowCount <= 0) {
++            return;
++        }
++        LocalTensor<float> cAll = constBuf.Get<float>();
++        LocalTensor<float> work64 = cAll[0];          // 64 floats for ReduceSum
++        LocalTensor<float> constScale = cAll[64];     // 8
++        LocalTensor<float> constInvScale = cAll[72];  // 8
++        LocalTensor<float> quantScaleTmp = cAll[80];  // 8
++        LocalTensor<float> one8 = cAll[88];           // 8
++        LocalTensor<float> rstdBuf = cAll[96];        // 8
++        LocalTensor<float> brcbTmp = cAll[128];       // 64 floats (256B) for Brcb
++
++        Duplicate<float>(constScale, kInt8Max, 8);
++        Duplicate<float>(constInvScale, kInvInt8Max, 8);
++        Duplicate<float>(one8, 1.0f, 8);
++
++        // Load gamma[numCols] BF16 once -> FP32
++        LocalTensor<float> gammaFp32 = gammaBuf.Get<float>();
++        LocalTensor<float> xFp32 = xFp32Buf.Get<float>();
++        LocalTensor<float> tmpFp32 = tmpFp32Buf.Get<float>();
++        LocalTensor<bfloat16_t> bf16Tmp = tmpFp32.ReinterpretCast<bfloat16_t>();
++        LocalTensor<int16_t> tmpInt16 = tmpFp32.ReinterpretCast<int16_t>();
++        LocalTensor<half> tmpHalf = tmpFp32.ReinterpretCast<half>()[numCols];
++
++        DataCopy(bf16Tmp, gammaGm, numCols);
++        SetFlag<HardEvent::MTE2_V>(EVENT_ID1);
++        WaitFlag<HardEvent::MTE2_V>(EVENT_ID1);
++        Cast(gammaFp32, bf16Tmp, RoundMode::CAST_NONE, numCols);
++        PipeBarrier<PIPE_V>();
++
++        int32_t scaleBase = 0;
++        LocalTensor<float> scaleLocal = scaleQueue.AllocTensor<float>();
++
++        for (int32_t r = 0; r < rowCount; ++r) {
++            const uint64_t rowOff = static_cast<uint64_t>(r) * numCols;
++            LocalTensor<bfloat16_t> x1In = inQueueX1.AllocTensor<bfloat16_t>();
++            LocalTensor<bfloat16_t> x2In = inQueueX2.AllocTensor<bfloat16_t>();
++            DataCopy(x1In, x1Gm[rowOff], numCols);
++            DataCopy(x2In, x2Gm[rowOff], numCols);
++            inQueueX1.EnQue(x1In);
++            inQueueX2.EnQue(x2In);
++
++            x1In = inQueueX1.DeQue<bfloat16_t>();
++            x2In = inQueueX2.DeQue<bfloat16_t>();
++            Cast(xFp32, x1In, RoundMode::CAST_NONE, numCols);
++            Cast(tmpFp32, x2In, RoundMode::CAST_NONE, numCols);
++            PipeBarrier<PIPE_V>();
++            inQueueX1.FreeTensor(x1In);
++            inQueueX2.FreeTensor(x2In);
++
++            // 1. Residual add in FP32 -> round to BF16 -> write x_out.
++            // CANN npu_add_rms_norm dispatches SingleN (M <= 48) which reloads
++            // BF16 x_out into FP32, vs MultiN/KernelAddRmsNorm (M > 48) which
++            // keeps the exact FP32 sum for RMSNorm. Match both 0-ULP!
++            Add(xFp32, xFp32, tmpFp32, numCols);
++            PipeBarrier<PIPE_V>();
++            LocalTensor<bfloat16_t> xOutLocal = outQueueX.AllocTensor<bfloat16_t>();
++            Cast(xOutLocal, xFp32, RoundMode::CAST_RINT, numCols);
++            PipeBarrier<PIPE_V>();
++            if (reloadResidualBf16) {
++                Cast(xFp32, xOutLocal, RoundMode::CAST_NONE, numCols);
++                PipeBarrier<PIPE_V>();
++            }
++            outQueueX.EnQue(xOutLocal);
++
++            // 2. Exact CANN AddRmsNorm (add_rms_norm_single_n.h ProcessBf16)
++            Mul(tmpFp32, xFp32, xFp32, numCols);
++            PipeBarrier<PIPE_V>();
++            Muls(tmpFp32, tmpFp32, avgFactor, numCols);
++            PipeBarrier<PIPE_V>();
++            ReduceSumCANN(rstdBuf, tmpFp32, work64, numCols);
++            PipeBarrier<PIPE_V>();
++            Adds(rstdBuf, rstdBuf, eps, 1);
++            PipeBarrier<PIPE_V>();
++            Sqrt(rstdBuf, rstdBuf, 1);
++            PipeBarrier<PIPE_V>();
++            Div(rstdBuf, one8, rstdBuf, 1);
++            PipeBarrier<PIPE_V>();
++
++            event_t eventVS = static_cast<event_t>(pPipe->FetchEventID(HardEvent::V_S));
++            SetFlag<HardEvent::V_S>(eventVS);
++            WaitFlag<HardEvent::V_S>(eventVS);
++            float rstdValue = rstdBuf.GetValue(0);
++            event_t eventSV = static_cast<event_t>(pPipe->FetchEventID(HardEvent::S_V));
++            SetFlag<HardEvent::S_V>(eventSV);
++            WaitFlag<HardEvent::S_V>(eventSV);
++
++            Muls(xFp32, xFp32, rstdValue, numCols);
++            PipeBarrier<PIPE_V>();
++            // CANN intermediate BF16 round before gamma multiply
++            Cast(bf16Tmp, xFp32, RoundMode::CAST_RINT, numCols);
++            PipeBarrier<PIPE_V>();
++            Cast(xFp32, bf16Tmp, RoundMode::CAST_NONE, numCols);
++            PipeBarrier<PIPE_V>();
++            Mul(xFp32, xFp32, gammaFp32, numCols);
++            PipeBarrier<PIPE_V>();
++            // Final BF16 round before DynamicQuant
++            Cast(bf16Tmp, xFp32, RoundMode::CAST_RINT, numCols);
++            PipeBarrier<PIPE_V>();
++            Cast(xFp32, bf16Tmp, RoundMode::CAST_NONE, numCols);
++            PipeBarrier<PIPE_V>();
++
++            // Drain x_out to GM while computing DynamicQuant
++            xOutLocal = outQueueX.DeQue<bfloat16_t>();
++            DataCopy(xOutGm[rowOff], xOutLocal, numCols);
++            outQueueX.FreeTensor(xOutLocal);
++
++            // 3. Exact CANN DynamicQuant (dynamic_quant_db.h)
++            Abs(tmpFp32, xFp32, numCols);
++            PipeBarrier<PIPE_V>();
++            ReduceMaxInplaceFp32(tmpFp32, numCols);
++            PipeBarrier<PIPE_V>();
++            Brcb(brcbTmp, tmpFp32, 1, {1, 8});
++            PipeBarrier<PIPE_V>();
++            Div(quantScaleTmp, constScale, brcbTmp, 8);
++            PipeBarrier<PIPE_V>();
++            Mul(xFp32, xFp32, quantScaleTmp, kElemPerRepFp32, static_cast<uint8_t>(numCols >> 6), {1, 1, 0, 8, 8, 0});
++            PipeBarrier<PIPE_V>();
++
++            const int32_t sIdx = r - scaleBase;
++            uint64_t mask[2] = {1ULL << (sIdx & 7), 0ULL};
++            Mul(scaleLocal[sIdx & ~7], brcbTmp, constInvScale, mask, 1, {1, 1, 0, 8, 8, 0});
++
++            Cast(tmpInt16, xFp32, RoundMode::CAST_RINT, numCols);
++            PipeBarrier<PIPE_V>();
++            Cast(tmpHalf, tmpInt16, RoundMode::CAST_ROUND, numCols);
++            PipeBarrier<PIPE_V>();
++
++            LocalTensor<int8_t> yOutLocal = outQueueY.AllocTensor<int8_t>();
++            Cast(yOutLocal, tmpHalf, RoundMode::CAST_TRUNC, numCols);
++            PipeBarrier<PIPE_V>();
++            outQueueY.EnQue(yOutLocal);
++
++            yOutLocal = outQueueY.DeQue<int8_t>();
++            DataCopy(yGm[rowOff], yOutLocal, numCols);
++            outQueueY.FreeTensor(yOutLocal);
++
++            if (sIdx + 1 == kScaleChunk || r + 1 == rowCount) {
++                const uint32_t sCount = static_cast<uint32_t>(sIdx + 1);
++                scaleQueue.EnQue(scaleLocal);
++                scaleLocal = scaleQueue.DeQue<float>();
++                DataCopyExtParams sParams{1, static_cast<uint32_t>(sCount * sizeof(float)), 0, 0, 0};
++                DataCopyPad(scaleGm[scaleBase], scaleLocal, sParams);
++                scaleQueue.FreeTensor(scaleLocal);
++                scaleBase = r + 1;
++                if (r + 1 < rowCount) {
++                    scaleLocal = scaleQueue.AllocTensor<float>();
++                }
++            }
++        }
++    }
++
++private:
++    TPipe* pPipe = nullptr;
++    uint32_t numCols = 0;
++    bool reloadResidualBf16 = false;
++    float eps = 1.0e-6f;
++    float avgFactor = 0.0f;
++    int32_t rowCount = 0;
++
++    GlobalTensor<bfloat16_t> x1Gm, x2Gm, gammaGm, xOutGm;
++    GlobalTensor<int8_t> yGm;
++    GlobalTensor<float> scaleGm;
++
++    TQue<QuePosition::VECIN, 2> inQueueX1, inQueueX2;
++    TQue<QuePosition::VECOUT, 2> outQueueY, outQueueX, scaleQueue;
++    TBuf<TPosition::VECCALC> gammaBuf, xFp32Buf, tmpFp32Buf, constBuf;
++};
++}  // namespace
++
++extern "C" __global__ __aicore__ void add_rms_norm_bf16_dynamic_quant(
++    GM_ADDR x1, GM_ADDR x2, GM_ADDR gamma, GM_ADDR y, GM_ADDR scale, GM_ADDR xOut,
++    GM_ADDR workspace, GM_ADDR tiling) {
++    KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIV_ONLY);
++    REGISTER_TILING_DEFAULT(AddRmsNormBf16DynamicQuantTilingData);
++    GET_TILING_DATA(tilingData, tiling);
++    if (GetBlockIdx() >= static_cast<uint32_t>(tilingData.coreNum)) {
++        return;
++    }
++    TPipe pipe;
++    AddRmsNormBf16DynamicQuantKernel op;
++    op.Init(x1, x2, gamma, y, scale, xOut, &tilingData, &pipe);
++    op.Process();
++}
+diff --git a/csrc/attention/add_rms_norm_bf16_dynamic_quant/op_kernel/add_rms_norm_bf16_dynamic_quant_tiling_data.h b/csrc/attention/add_rms_norm_bf16_dynamic_quant/op_kernel/add_rms_norm_bf16_dynamic_quant_tiling_data.h
+new file mode 100644
+index 000000000..b0aa0fb49
+--- /dev/null
++++ b/csrc/attention/add_rms_norm_bf16_dynamic_quant/op_kernel/add_rms_norm_bf16_dynamic_quant_tiling_data.h
+@@ -0,0 +1,13 @@
++// SPDX-License-Identifier: Apache-2.0
++#pragma once
++#include <cstdint>
++
++struct AddRmsNormBf16DynamicQuantTilingData {
++    int32_t numRows;
++    int32_t numCols;
++    int32_t coreNum;
++    int32_t headCoreNum;
++    int32_t rowPerHeadCore;
++    int32_t rowPerTailCore;
++    float eps;
++};
+diff --git a/csrc/attention/gated_rmsnorm_bf16_dynamic_quant/CMakeLists.txt b/csrc/attention/gated_rmsnorm_bf16_dynamic_quant/CMakeLists.txt
+new file mode 100644
+index 000000000..0dbf019c0
+--- /dev/null
++++ b/csrc/attention/gated_rmsnorm_bf16_dynamic_quant/CMakeLists.txt
+@@ -0,0 +1,2 @@
++# SPDX-License-Identifier: Apache-2.0
++add_subdirectory(op_host)
+diff --git a/csrc/attention/gated_rmsnorm_bf16_dynamic_quant/gated_rmsnorm_bf16_dynamic_quant_torch_adpt.h b/csrc/attention/gated_rmsnorm_bf16_dynamic_quant/gated_rmsnorm_bf16_dynamic_quant_torch_adpt.h
+new file mode 100644
+index 000000000..032707612
+--- /dev/null
++++ b/csrc/attention/gated_rmsnorm_bf16_dynamic_quant/gated_rmsnorm_bf16_dynamic_quant_torch_adpt.h
+@@ -0,0 +1,53 @@
++// SPDX-License-Identifier: Apache-2.0
++#pragma once
++
++#include "../../aclnn_torch_adapter/op_api_common.h"
++#include <acl/acl_rt.h>
++#include <torch_npu/csrc/core/npu/NPUGuard.h>
++#include <cstdint>
++#include <tuple>
++
++namespace vllm_ascend {
++using at::Tensor;
++
++inline std::tuple<Tensor, Tensor> gatedRmsnormBf16DynamicQuant(
++    const Tensor& x, const Tensor& z, const Tensor& weight, double eps) {
++    TORCH_CHECK(x.dim() == 3 && z.dim() == 3 && x.sizes() == z.sizes() &&
++                    x.scalar_type() == at::kBFloat16 && z.scalar_type() == at::kBFloat16,
++                "gated_rmsnorm_bf16_dynamic_quant expects 3D bfloat16 x, z [M, H, 128]");
++    const int64_t numRows = x.size(0);
++    const int64_t numHeads = x.size(1);
++    const int64_t headDim = x.size(2);
++    TORCH_CHECK(headDim == 128 && numHeads > 0 && numHeads <= 64,
++                "gated_rmsnorm_bf16_dynamic_quant unsupported shape");
++    TORCH_CHECK(weight.dim() == 1 && weight.size(0) == 128 &&
++                    (weight.scalar_type() == at::kFloat || weight.scalar_type() == at::kBFloat16),
++                "gated_rmsnorm_bf16_dynamic_quant expects [128] fp32 or bf16 weight");
++
++    c10_npu::NPUGuard guard(x.device());
++    Tensor xContig = x.contiguous();
++    Tensor zContig = z.contiguous();
++    Tensor wContig = weight.contiguous();
++    Tensor y = at::empty({numRows, numHeads * headDim}, x.options().dtype(at::kChar));
++    Tensor scale = at::empty({numRows}, x.options().dtype(at::kFloat));
++    if (numRows == 0) {
++        return std::make_tuple(y, scale);
++    }
++
++    uint32_t vectorCores = 0;
++    const auto status = aclrtGetResInCurrentThread(ACL_RT_DEV_RES_VECTOR_CORE, &vectorCores);
++    TORCH_CHECK(status == ACL_SUCCESS && vectorCores > 0, "Could not query available AIV cores: ", status);
++    const int64_t availableAiv = vectorCores;
++    EXEC_NPU_CMD(aclnnGatedRmsnormBf16DynamicQuant, xContig, zContig, wContig, eps, availableAiv, y, scale);
++    return std::make_tuple(y, scale);
++}
++
++inline std::tuple<Tensor, Tensor> gatedRmsnormBf16DynamicQuantMeta(
++    const Tensor& x, const Tensor&, const Tensor&, double) {
++    const int64_t numRows = x.size(0);
++    const int64_t width = x.size(1) * x.size(2);
++    return std::make_tuple(
++        at::empty({numRows, width}, x.options().dtype(at::kChar)),
++        at::empty({numRows}, x.options().dtype(at::kFloat)));
++}
++}  // namespace vllm_ascend
+diff --git a/csrc/attention/gated_rmsnorm_bf16_dynamic_quant/op_host/CMakeLists.txt b/csrc/attention/gated_rmsnorm_bf16_dynamic_quant/op_host/CMakeLists.txt
+new file mode 100644
+index 000000000..66c50eaec
+--- /dev/null
++++ b/csrc/attention/gated_rmsnorm_bf16_dynamic_quant/op_host/CMakeLists.txt
+@@ -0,0 +1,18 @@
++# SPDX-License-Identifier: Apache-2.0
++add_op_to_compiled_list()
++
++if(BUILD_OPEN_PROJECT)
++    target_sources(op_host_aclnn PRIVATE gated_rmsnorm_bf16_dynamic_quant_def.cpp)
++endif()
++
++add_ops_compile_options(
++    OP_NAME GatedRmsnormBf16DynamicQuant
++    OPTIONS --cce-auto-sync=off -D__ASC_FTZ__ -Wno-deprecated-declarations
++)
++
++if(NOT BUILD_OPS_RTY_KERNEL)
++    add_modules_sources_with_soc(OPTYPE gated_rmsnorm_bf16_dynamic_quant ACLNNTYPE aclnn)
++    target_include_directories(${OPHOST_NAME}_tiling_obj PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
++endif()
++
++add_ops_tiling_keys(OP_NAME GatedRmsnormBf16DynamicQuant COMPUTE_UNIT ascend910_93 TILING_KEYS 0 1)
+diff --git a/csrc/attention/gated_rmsnorm_bf16_dynamic_quant/op_host/gated_rmsnorm_bf16_dynamic_quant_def.cpp b/csrc/attention/gated_rmsnorm_bf16_dynamic_quant/op_host/gated_rmsnorm_bf16_dynamic_quant_def.cpp
+new file mode 100644
+index 000000000..ecdaa1ca5
+--- /dev/null
++++ b/csrc/attention/gated_rmsnorm_bf16_dynamic_quant/op_host/gated_rmsnorm_bf16_dynamic_quant_def.cpp
+@@ -0,0 +1,44 @@
++// SPDX-License-Identifier: Apache-2.0
++#include "register/op_def_registry.h"
++
++namespace ops {
++class GatedRmsnormBf16DynamicQuant : public OpDef {
++public:
++    explicit GatedRmsnormBf16DynamicQuant(const char* name) : OpDef(name) {
++        this->Input("x")
++            .ParamType(REQUIRED)
++            .DataType({ge::DT_BF16, ge::DT_BF16})
++            .Format({ge::FORMAT_ND, ge::FORMAT_ND})
++            .UnknownShapeFormat({ge::FORMAT_ND, ge::FORMAT_ND})
++            .AutoContiguous();
++        this->Input("z")
++            .ParamType(REQUIRED)
++            .DataType({ge::DT_BF16, ge::DT_BF16})
++            .Format({ge::FORMAT_ND, ge::FORMAT_ND})
++            .UnknownShapeFormat({ge::FORMAT_ND, ge::FORMAT_ND})
++            .AutoContiguous();
++        this->Input("weight")
++            .ParamType(REQUIRED)
++            .DataType({ge::DT_BF16, ge::DT_FLOAT})
++            .Format({ge::FORMAT_ND, ge::FORMAT_ND})
++            .UnknownShapeFormat({ge::FORMAT_ND, ge::FORMAT_ND})
++            .AutoContiguous();
++        this->Output("y")
++            .ParamType(REQUIRED)
++            .DataType({ge::DT_INT8, ge::DT_INT8})
++            .Format({ge::FORMAT_ND, ge::FORMAT_ND})
++            .UnknownShapeFormat({ge::FORMAT_ND, ge::FORMAT_ND})
++            .AutoContiguous();
++        this->Output("scale")
++            .ParamType(REQUIRED)
++            .DataType({ge::DT_FLOAT, ge::DT_FLOAT})
++            .Format({ge::FORMAT_ND, ge::FORMAT_ND})
++            .UnknownShapeFormat({ge::FORMAT_ND, ge::FORMAT_ND})
++            .AutoContiguous();
++        this->Attr("eps").AttrType(REQUIRED).Float(1.0e-6f);
++        this->Attr("aiv_limit").AttrType(REQUIRED).Int(0);
++        this->AICore().AddConfig("ascend910_93");
++    }
++};
++OP_ADD(GatedRmsnormBf16DynamicQuant);
++}  // namespace ops
+diff --git a/csrc/attention/gated_rmsnorm_bf16_dynamic_quant/op_host/gated_rmsnorm_bf16_dynamic_quant_infershape.cpp b/csrc/attention/gated_rmsnorm_bf16_dynamic_quant/op_host/gated_rmsnorm_bf16_dynamic_quant_infershape.cpp
+new file mode 100644
+index 000000000..50f04860d
+--- /dev/null
++++ b/csrc/attention/gated_rmsnorm_bf16_dynamic_quant/op_host/gated_rmsnorm_bf16_dynamic_quant_infershape.cpp
+@@ -0,0 +1,26 @@
++// SPDX-License-Identifier: Apache-2.0
++#include "register/op_impl_registry.h"
++
++namespace {
++ge::graphStatus inferShape(gert::InferShapeContext* context) {
++    const auto* xShape = context->GetInputShape(0);
++    auto* yShape = context->GetOutputShape(0);
++    auto* sShape = context->GetOutputShape(1);
++    if (xShape == nullptr || yShape == nullptr || sShape == nullptr || xShape->GetDimNum() != 3) {
++        return ge::GRAPH_FAILED;
++    }
++    const int64_t numRows = xShape->GetDim(0);
++    const int64_t width = xShape->GetDim(1) * xShape->GetDim(2);
++    *yShape = gert::Shape({numRows, width});
++    *sShape = gert::Shape({numRows});
++    return ge::GRAPH_SUCCESS;
++}
++
++ge::graphStatus inferDataType(gert::InferDataTypeContext* context) {
++    context->SetOutputDataType(0, ge::DT_INT8);
++    context->SetOutputDataType(1, ge::DT_FLOAT);
++    return ge::GRAPH_SUCCESS;
++}
++}  // namespace
++
++IMPL_OP_INFERSHAPE(GatedRmsnormBf16DynamicQuant).InferShape(inferShape).InferDataType(inferDataType);
+diff --git a/csrc/attention/gated_rmsnorm_bf16_dynamic_quant/op_host/gated_rmsnorm_bf16_dynamic_quant_tiling.cpp b/csrc/attention/gated_rmsnorm_bf16_dynamic_quant/op_host/gated_rmsnorm_bf16_dynamic_quant_tiling.cpp
+new file mode 100644
+index 000000000..e850af106
+--- /dev/null
++++ b/csrc/attention/gated_rmsnorm_bf16_dynamic_quant/op_host/gated_rmsnorm_bf16_dynamic_quant_tiling.cpp
+@@ -0,0 +1,75 @@
++// SPDX-License-Identifier: Apache-2.0
++#include "register/op_impl_registry.h"
++#include "gated_rmsnorm_bf16_dynamic_quant_tiling.h"
++#include "tiling/platform/platform_ascendc.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace optiling {
++namespace {
++ge::graphStatus tileGatedRmsnormBf16DynamicQuant(gert::TilingContext* context) {
++    auto* xShape = context->GetInputShape(0);
++    auto* zShape = context->GetInputShape(1);
++    auto* wShape = context->GetInputShape(2);
++    auto* wDesc = context->GetInputDesc(2);
++    auto* attrs = context->GetAttrs();
++    auto* platformInfo = context->GetPlatformInfo();
++    if (xShape == nullptr || zShape == nullptr || wShape == nullptr || wDesc == nullptr ||
++        attrs == nullptr || platformInfo == nullptr) {
++        return ge::GRAPH_FAILED;
++    }
++    const auto* eps = attrs->GetAttrPointer<float>(0);
++    const auto* aivLimit = attrs->GetInt(1);
++    if (eps == nullptr || aivLimit == nullptr || *aivLimit <= 0) {
++        return ge::GRAPH_FAILED;
++    }
++    const auto& xs = xShape->GetStorageShape();
++    const auto& zs = zShape->GetStorageShape();
++    if (xs.GetDimNum() != 3 || zs.GetDimNum() != 3) {
++        return ge::GRAPH_FAILED;
++    }
++    const int64_t numRows = xs.GetDim(0);
++    const int64_t numHeads = xs.GetDim(1);
++    const int64_t headDim = xs.GetDim(2);
++    if (numRows <= 0 || numHeads <= 0 || numHeads > 64 || headDim != 128 ||
++        zs.GetDim(0) != numRows || zs.GetDim(1) != numHeads || zs.GetDim(2) != 128 ||
++        wShape->GetStorageShape().GetShapeSize() != 128) {
++        return ge::GRAPH_FAILED;
++    }
++
++    auto platform = platform_ascendc::PlatformAscendC(platformInfo);
++    const int64_t maxAiv = std::min<int64_t>(platform.GetCoreNumAiv(), *aivLimit);
++    if (maxAiv <= 0) {
++        return ge::GRAPH_FAILED;
++    }
++    const int64_t coreNum = std::min<int64_t>(numRows, maxAiv);
++    const int64_t rowPerTailCore = numRows / coreNum;
++    const int64_t headCoreNum = numRows % coreNum;
++    const int64_t rowPerHeadCore = (headCoreNum > 0) ? (rowPerTailCore + 1) : rowPerTailCore;
++
++    GatedRmsnormBf16DynamicQuantTilingData data;
++    data.set_numRows(static_cast<int32_t>(numRows));
++    data.set_numHeads(static_cast<int32_t>(numHeads));
++    data.set_coreNum(static_cast<int32_t>(coreNum));
++    data.set_headCoreNum(static_cast<int32_t>(headCoreNum));
++    data.set_rowPerHeadCore(static_cast<int32_t>(rowPerHeadCore));
++    data.set_rowPerTailCore(static_cast<int32_t>(rowPerTailCore));
++    data.set_eps(*eps);
++
++    auto* raw = context->GetRawTilingData();
++    auto* workspace = context->GetWorkspaceSizes(1);
++    if (raw == nullptr || raw->GetCapacity() < data.GetDataSize() || workspace == nullptr) {
++        return ge::GRAPH_FAILED;
++    }
++    data.SaveToBuffer(raw->GetData(), raw->GetCapacity());
++    raw->SetDataSize(data.GetDataSize());
++    workspace[0] = 0;
++    context->SetBlockDim(static_cast<uint32_t>(coreNum));
++    const bool weightFp32 = (wDesc->GetDataType() == ge::DT_FLOAT);
++    context->SetTilingKey(weightFp32 ? 1 : 0);
++    return ge::GRAPH_SUCCESS;
++}
++}  // namespace
++
++IMPL_OP_OPTILING(GatedRmsnormBf16DynamicQuant).Tiling(tileGatedRmsnormBf16DynamicQuant);
++}  // namespace optiling
+diff --git a/csrc/attention/gated_rmsnorm_bf16_dynamic_quant/op_host/gated_rmsnorm_bf16_dynamic_quant_tiling.h b/csrc/attention/gated_rmsnorm_bf16_dynamic_quant/op_host/gated_rmsnorm_bf16_dynamic_quant_tiling.h
+new file mode 100644
+index 000000000..818987467
+--- /dev/null
++++ b/csrc/attention/gated_rmsnorm_bf16_dynamic_quant/op_host/gated_rmsnorm_bf16_dynamic_quant_tiling.h
+@@ -0,0 +1,17 @@
++// SPDX-License-Identifier: Apache-2.0
++#pragma once
++
++#include "register/tilingdata_base.h"
++
++namespace optiling {
++BEGIN_TILING_DATA_DEF(GatedRmsnormBf16DynamicQuantTilingData)
++TILING_DATA_FIELD_DEF(int32_t, numRows);
++TILING_DATA_FIELD_DEF(int32_t, numHeads);
++TILING_DATA_FIELD_DEF(int32_t, coreNum);
++TILING_DATA_FIELD_DEF(int32_t, headCoreNum);
++TILING_DATA_FIELD_DEF(int32_t, rowPerHeadCore);
++TILING_DATA_FIELD_DEF(int32_t, rowPerTailCore);
++TILING_DATA_FIELD_DEF(float, eps);
++END_TILING_DATA_DEF;
++REGISTER_TILING_DATA_CLASS(GatedRmsnormBf16DynamicQuant, GatedRmsnormBf16DynamicQuantTilingData)
++}  // namespace optiling
+diff --git a/csrc/attention/gated_rmsnorm_bf16_dynamic_quant/op_kernel/gated_rmsnorm_bf16_dynamic_quant.cpp b/csrc/attention/gated_rmsnorm_bf16_dynamic_quant/op_kernel/gated_rmsnorm_bf16_dynamic_quant.cpp
+new file mode 100644
+index 000000000..d3b2d9579
+--- /dev/null
++++ b/csrc/attention/gated_rmsnorm_bf16_dynamic_quant/op_kernel/gated_rmsnorm_bf16_dynamic_quant.cpp
+@@ -0,0 +1,267 @@
++// SPDX-License-Identifier: Apache-2.0
++#include "gated_rmsnorm_bf16_dynamic_quant_tiling_data.h"
++#include "kernel_operator.h"
++#include <cstdint>
++
++using namespace AscendC;
++
++namespace {
++constexpr uint32_t kHeadDim = 128u;
++constexpr uint32_t kElemPerRepFp32 = 64u;
++constexpr float kInt8Max = 127.0f;
++constexpr float kInvInt8Max = 1.0f / 127.0f;
++constexpr int32_t kScaleChunk = 64;
++
++__aicore__ inline void ReduceMaxInplaceFp32(const LocalTensor<float>& src, uint32_t count) {
++    uint64_t reps = count >> 6;
++    uint64_t offsets = reps << 6;
++    uint64_t rems = count & 0x3fu;
++    if (reps > 1) {
++        Max(src, src[kElemPerRepFp32], src, kElemPerRepFp32, static_cast<uint8_t>(reps - 1), {1, 1, 1, 0, 8, 0});
++        PipeBarrier<PIPE_V>();
++    }
++    if (rems > 0 && offsets > 0) {
++        Max(src, src[offsets], src, static_cast<uint64_t>(rems), 1, {1, 1, 1, 0, 8, 0});
++        PipeBarrier<PIPE_V>();
++    }
++    uint32_t mask = (reps > 0) ? kElemPerRepFp32 : count;
++    WholeReduceMax(src, src, mask, 1, 8, 1, 8);
++}
++
++template <bool kWeightFp32>
++class GatedRmsNormBf16DynamicQuantKernel {
++public:
++    __aicore__ inline void Init(GM_ADDR x, GM_ADDR z, GM_ADDR weight, GM_ADDR y, GM_ADDR scale,
++                                const GatedRmsnormBf16DynamicQuantTilingData* __restrict tiling, TPipe* pipe) {
++        pPipe = pipe;
++        numHeads = static_cast<uint32_t>(tiling->numHeads);
++        width = numHeads * kHeadDim;
++        eps = tiling->eps;
++        uint32_t blockIdx = GetBlockIdx();
++        int64_t startRow = 0;
++        if (blockIdx < static_cast<uint32_t>(tiling->headCoreNum)) {
++            rowCount = tiling->rowPerHeadCore;
++            startRow = static_cast<int64_t>(blockIdx) * tiling->rowPerHeadCore;
++        } else {
++            rowCount = tiling->rowPerTailCore;
++            startRow = static_cast<int64_t>(tiling->headCoreNum) * tiling->rowPerHeadCore +
++                       static_cast<int64_t>(blockIdx - static_cast<uint32_t>(tiling->headCoreNum)) *
++                           tiling->rowPerTailCore;
++        }
++
++        const uint64_t totalElems = static_cast<uint64_t>(rowCount) * width;
++        xGm.SetGlobalBuffer(reinterpret_cast<__gm__ bfloat16_t*>(x) + startRow * width, totalElems);
++        zGm.SetGlobalBuffer(reinterpret_cast<__gm__ bfloat16_t*>(z) + startRow * width, totalElems);
++        if constexpr (kWeightFp32) {
++            wGmF.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(weight), kHeadDim);
++        } else {
++            wGmB.SetGlobalBuffer(reinterpret_cast<__gm__ bfloat16_t*>(weight), kHeadDim);
++        }
++        yGm.SetGlobalBuffer(reinterpret_cast<__gm__ int8_t*>(y) + startRow * width, totalElems);
++        scaleGm.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(scale) + startRow,
++                                static_cast<uint64_t>(rowCount));
++
++        pPipe->InitBuffer(inQueueX, 2, width * sizeof(bfloat16_t));
++        pPipe->InitBuffer(inQueueZ, 2, width * sizeof(bfloat16_t));
++        pPipe->InitBuffer(outQueue, 2, width * sizeof(int8_t));
++        pPipe->InitBuffer(scaleQueue, 2, kScaleChunk * sizeof(float));
++        pPipe->InitBuffer(xFp32Buf, width * sizeof(float));
++        pPipe->InitBuffer(zFp32Buf, width * sizeof(float));
++        pPipe->InitBuffer(tmpFp32Buf, width * sizeof(float));
++        pPipe->InitBuffer(wTiledBuf, width * sizeof(float));
++        pPipe->InitBuffer(oneBuf, width * sizeof(float));
++        // scratchBuf: rstdVec[64] + rstdBrcb[512] + constScale[8] + constInvScale[8] + quantScaleTmp[8] + pad[40] + brcbTmp[64] = 704 floats
++        pPipe->InitBuffer(scratchBuf, 768u * sizeof(float));
++    }
++
++    __aicore__ inline void Process() {
++        if (rowCount <= 0) {
++            return;
++        }
++        LocalTensor<float> xFp32 = xFp32Buf.Get<float>();
++        LocalTensor<float> zFp32 = zFp32Buf.Get<float>();
++        LocalTensor<float> tmpFp32 = tmpFp32Buf.Get<float>();
++        LocalTensor<float> wTiled = wTiledBuf.Get<float>();
++        LocalTensor<float> oneWidth = oneBuf.Get<float>();
++        LocalTensor<float> scratch = scratchBuf.Get<float>();
++
++        LocalTensor<float> rstdVec = scratch[0];           // up to 64 heads
++        LocalTensor<float> rstdBrcb = scratch[64];         // up to 64 * 8 = 512 floats
++        LocalTensor<float> constScale = scratch[576];      // 8
++        LocalTensor<float> constInvScale = scratch[584];   // 8
++        LocalTensor<float> quantScaleTmp = scratch[592];   // 8
++        LocalTensor<float> brcbTmp = scratch[640];         // 64 floats (256B) for Brcb
++
++        // Load weight[128] once into wTiled[0..127] and replicate across all heads
++        if constexpr (kWeightFp32) {
++            DataCopy(wTiled, wGmF, kHeadDim);
++            SetFlag<HardEvent::MTE2_V>(EVENT_ID1);
++            WaitFlag<HardEvent::MTE2_V>(EVENT_ID1);
++        } else {
++            LocalTensor<bfloat16_t> wTmp = tmpFp32.ReinterpretCast<bfloat16_t>();
++            DataCopy(wTmp, wGmB, kHeadDim);
++            SetFlag<HardEvent::MTE2_V>(EVENT_ID1);
++            WaitFlag<HardEvent::MTE2_V>(EVENT_ID1);
++            Cast(wTiled, wTmp, RoundMode::CAST_NONE, kHeadDim);
++            PipeBarrier<PIPE_V>();
++        }
++        for (uint32_t h = 1; h < numHeads; ++h) {
++            Adds(wTiled[h * kHeadDim], wTiled, 0.0f, kHeadDim);
++        }
++        Duplicate<float>(oneWidth, 1.0f, width);
++        Duplicate<float>(constScale, kInt8Max, 8);
++        Duplicate<float>(constInvScale, kInvInt8Max, 8);
++        PipeBarrier<PIPE_V>();
++
++        LocalTensor<bfloat16_t> bf16Tmp = tmpFp32.ReinterpretCast<bfloat16_t>();
++        LocalTensor<int16_t> tmpInt16 = tmpFp32.ReinterpretCast<int16_t>();
++        LocalTensor<half> tmpHalf = tmpFp32.ReinterpretCast<half>()[width];
++
++        const uint8_t brcbReps = static_cast<uint8_t>((numHeads + 7u) / 8u);
++        const uint8_t widthReps = static_cast<uint8_t>(width >> 6);
++        int32_t scaleBase = 0;
++        LocalTensor<float> scaleLocal = scaleQueue.AllocTensor<float>();
++
++        for (int32_t r = 0; r < rowCount; ++r) {
++            const uint64_t rowOff = static_cast<uint64_t>(r) * width;
++            LocalTensor<bfloat16_t> xIn = inQueueX.AllocTensor<bfloat16_t>();
++            LocalTensor<bfloat16_t> zIn = inQueueZ.AllocTensor<bfloat16_t>();
++            DataCopy(xIn, xGm[rowOff], width);
++            DataCopy(zIn, zGm[rowOff], width);
++            inQueueX.EnQue(xIn);
++            inQueueZ.EnQue(zIn);
++
++            xIn = inQueueX.DeQue<bfloat16_t>();
++            zIn = inQueueZ.DeQue<bfloat16_t>();
++            Cast(xFp32, xIn, RoundMode::CAST_NONE, width);
++            Cast(zFp32, zIn, RoundMode::CAST_NONE, width);
++            PipeBarrier<PIPE_V>();
++            inQueueX.FreeTensor(xIn);
++            inQueueZ.FreeTensor(zIn);
++
++            // 1. Vectorized per-head RMSNorm across all numHeads heads simultaneously (no head loop!)
++            Mul(tmpFp32, xFp32, xFp32, width);
++            PipeBarrier<PIPE_V>();
++            // Fold each head's [0..63] + [64..127] in one vector instruction
++            Add(tmpFp32, tmpFp32, tmpFp32[64], 64, static_cast<uint8_t>(numHeads), {1, 1, 1, 16, 16, 16});
++            PipeBarrier<PIPE_V>();
++            // Sum each head's 64 floats into rstdVec[0..numHeads-1] in one instruction
++            WholeReduceSum(rstdVec, tmpFp32, 64, static_cast<uint8_t>(numHeads), 1, 1, 16);
++            PipeBarrier<PIPE_V>();
++            Muls(rstdVec, rstdVec, 1.0f / static_cast<float>(kHeadDim), numHeads);
++            PipeBarrier<PIPE_V>();
++            Adds(rstdVec, rstdVec, eps, numHeads);
++            PipeBarrier<PIPE_V>();
++            Sqrt(rstdVec, rstdVec, numHeads);
++            PipeBarrier<PIPE_V>();
++            Div(rstdVec, oneWidth, rstdVec, numHeads);
++            PipeBarrier<PIPE_V>();
++            // Broadcast rstdVec[h] -> 8 floats at rstdBrcb[h*8..h*8+7]
++            Brcb(rstdBrcb, rstdVec, brcbReps, {1, 8});
++            PipeBarrier<PIPE_V>();
++            // Scale xFp32 by per-head rstd (first 64 + second 64 of each head)
++            Mul(xFp32, xFp32, rstdBrcb, 64, static_cast<uint8_t>(numHeads), {1, 1, 0, 16, 16, 1});
++            Mul(xFp32[64], xFp32[64], rstdBrcb, 64, static_cast<uint8_t>(numHeads), {1, 1, 0, 16, 16, 1});
++            PipeBarrier<PIPE_V>();
++            Mul(xFp32, xFp32, wTiled, width);
++
++            // 2. Full-width SiLU(z) = z / (1 + exp(-z)) matching Triton-Ascend VDIV.f32
++            Muls(tmpFp32, zFp32, -1.0f, width);
++            PipeBarrier<PIPE_V>();
++            Exp(tmpFp32, tmpFp32, width);
++            PipeBarrier<PIPE_V>();
++            Adds(tmpFp32, tmpFp32, 1.0f, width);
++            PipeBarrier<PIPE_V>();
++            Div(zFp32, zFp32, tmpFp32, width);
++            PipeBarrier<PIPE_V>();
++            Mul(xFp32, xFp32, zFp32, width);
++            PipeBarrier<PIPE_V>();
++
++            // 3. Exact BF16 round-trip before DynamicQuant (0-ULP parity with 2-op path)
++            Cast(bf16Tmp, xFp32, RoundMode::CAST_RINT, width);
++            PipeBarrier<PIPE_V>();
++            Cast(xFp32, bf16Tmp, RoundMode::CAST_NONE, width);
++            PipeBarrier<PIPE_V>();
++
++            // 4. Exact CANN DynamicQuant (verbatim from dynamic_quant_db.h)
++            Abs(tmpFp32, xFp32, width);
++            PipeBarrier<PIPE_V>();
++            ReduceMaxInplaceFp32(tmpFp32, width);
++            PipeBarrier<PIPE_V>();
++            Brcb(brcbTmp, tmpFp32, 1, {1, 8});
++            PipeBarrier<PIPE_V>();
++            Div(quantScaleTmp, constScale, brcbTmp, 8);
++            PipeBarrier<PIPE_V>();
++            Mul(xFp32, xFp32, quantScaleTmp, kElemPerRepFp32, widthReps, {1, 1, 0, 8, 8, 0});
++            PipeBarrier<PIPE_V>();
++
++            const int32_t sIdx = r - scaleBase;
++            uint64_t mask[2] = {1ULL << (sIdx & 7), 0ULL};
++            Mul(scaleLocal[sIdx & ~7], brcbTmp, constInvScale, mask, 1, {1, 1, 0, 8, 8, 0});
++
++            Cast(tmpInt16, xFp32, RoundMode::CAST_RINT, width);
++            PipeBarrier<PIPE_V>();
++            Cast(tmpHalf, tmpInt16, RoundMode::CAST_ROUND, width);
++            PipeBarrier<PIPE_V>();
++
++            LocalTensor<int8_t> outLocal = outQueue.AllocTensor<int8_t>();
++            Cast(outLocal, tmpHalf, RoundMode::CAST_TRUNC, width);
++            PipeBarrier<PIPE_V>();
++            outQueue.EnQue(outLocal);
++
++            outLocal = outQueue.DeQue<int8_t>();
++            DataCopy(yGm[rowOff], outLocal, width);
++            outQueue.FreeTensor(outLocal);
++
++            if (sIdx + 1 == kScaleChunk || r + 1 == rowCount) {
++                const uint32_t sCount = static_cast<uint32_t>(sIdx + 1);
++                scaleQueue.EnQue(scaleLocal);
++                scaleLocal = scaleQueue.DeQue<float>();
++                DataCopyExtParams sParams{1, static_cast<uint32_t>(sCount * sizeof(float)), 0, 0, 0};
++                DataCopyPad(scaleGm[scaleBase], scaleLocal, sParams);
++                scaleQueue.FreeTensor(scaleLocal);
++                scaleBase = r + 1;
++                if (r + 1 < rowCount) {
++                    scaleLocal = scaleQueue.AllocTensor<float>();
++                }
++            }
++        }
++    }
++
++private:
++    TPipe* pPipe = nullptr;
++    uint32_t numHeads = 0;
++    uint32_t width = 0;
++    float eps = 1.0e-6f;
++    int32_t rowCount = 0;
++
++    GlobalTensor<bfloat16_t> xGm, zGm, wGmB;
++    GlobalTensor<float> wGmF;
++    GlobalTensor<int8_t> yGm;
++    GlobalTensor<float> scaleGm;
++
++    TQue<QuePosition::VECIN, 2> inQueueX, inQueueZ;
++    TQue<QuePosition::VECOUT, 2> outQueue, scaleQueue;
++    TBuf<TPosition::VECCALC> xFp32Buf, zFp32Buf, tmpFp32Buf, wTiledBuf, oneBuf, scratchBuf;
++};
++}  // namespace
++
++extern "C" __global__ __aicore__ void gated_rmsnorm_bf16_dynamic_quant(
++    GM_ADDR x, GM_ADDR z, GM_ADDR weight, GM_ADDR y, GM_ADDR scale, GM_ADDR workspace, GM_ADDR tiling) {
++    KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIV_ONLY);
++    REGISTER_TILING_DEFAULT(GatedRmsnormBf16DynamicQuantTilingData);
++    GET_TILING_DATA(tilingData, tiling);
++    if (GetBlockIdx() >= static_cast<uint32_t>(tilingData.coreNum)) {
++        return;
++    }
++    TPipe pipe;
++    if (TILING_KEY_IS(1)) {
++        GatedRmsNormBf16DynamicQuantKernel<true> op;
++        op.Init(x, z, weight, y, scale, &tilingData, &pipe);
++        op.Process();
++    } else if (TILING_KEY_IS(0)) {
++        GatedRmsNormBf16DynamicQuantKernel<false> op;
++        op.Init(x, z, weight, y, scale, &tilingData, &pipe);
++        op.Process();
++    }
++}
+diff --git a/csrc/attention/gated_rmsnorm_bf16_dynamic_quant/op_kernel/gated_rmsnorm_bf16_dynamic_quant_tiling_data.h b/csrc/attention/gated_rmsnorm_bf16_dynamic_quant/op_kernel/gated_rmsnorm_bf16_dynamic_quant_tiling_data.h
+new file mode 100644
+index 000000000..a1afbaa25
+--- /dev/null
++++ b/csrc/attention/gated_rmsnorm_bf16_dynamic_quant/op_kernel/gated_rmsnorm_bf16_dynamic_quant_tiling_data.h
+@@ -0,0 +1,13 @@
++// SPDX-License-Identifier: Apache-2.0
++#pragma once
++#include <cstdint>
++
++struct GatedRmsnormBf16DynamicQuantTilingData {
++    int32_t numRows;
++    int32_t numHeads;
++    int32_t coreNum;
++    int32_t headCoreNum;
++    int32_t rowPerHeadCore;
++    int32_t rowPerTailCore;
++    float eps;
++};
+diff --git a/csrc/attention/swiglu_bf16_dynamic_quant/CMakeLists.txt b/csrc/attention/swiglu_bf16_dynamic_quant/CMakeLists.txt
+new file mode 100644
+index 000000000..0dbf019c0
+--- /dev/null
++++ b/csrc/attention/swiglu_bf16_dynamic_quant/CMakeLists.txt
+@@ -0,0 +1,2 @@
++# SPDX-License-Identifier: Apache-2.0
++add_subdirectory(op_host)
+diff --git a/csrc/attention/swiglu_bf16_dynamic_quant/op_host/CMakeLists.txt b/csrc/attention/swiglu_bf16_dynamic_quant/op_host/CMakeLists.txt
+new file mode 100644
+index 000000000..8502ff753
+--- /dev/null
++++ b/csrc/attention/swiglu_bf16_dynamic_quant/op_host/CMakeLists.txt
+@@ -0,0 +1,18 @@
++# SPDX-License-Identifier: Apache-2.0
++add_op_to_compiled_list()
++
++if(BUILD_OPEN_PROJECT)
++    target_sources(op_host_aclnn PRIVATE swiglu_bf16_dynamic_quant_def.cpp)
++endif()
++
++add_ops_compile_options(
++    OP_NAME SwigluBf16DynamicQuant
++    OPTIONS --cce-auto-sync=off -D__ASC_FTZ__ -Wno-deprecated-declarations
++)
++
++if(NOT BUILD_OPS_RTY_KERNEL)
++    add_modules_sources_with_soc(OPTYPE swiglu_bf16_dynamic_quant ACLNNTYPE aclnn)
++    target_include_directories(${OPHOST_NAME}_tiling_obj PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
++endif()
++
++add_ops_tiling_keys(OP_NAME SwigluBf16DynamicQuant COMPUTE_UNIT ascend910_93 TILING_KEYS 0)
+diff --git a/csrc/attention/swiglu_bf16_dynamic_quant/op_host/swiglu_bf16_dynamic_quant_def.cpp b/csrc/attention/swiglu_bf16_dynamic_quant/op_host/swiglu_bf16_dynamic_quant_def.cpp
+new file mode 100644
+index 000000000..ba251967e
+--- /dev/null
++++ b/csrc/attention/swiglu_bf16_dynamic_quant/op_host/swiglu_bf16_dynamic_quant_def.cpp
+@@ -0,0 +1,31 @@
++// SPDX-License-Identifier: Apache-2.0
++#include "register/op_def_registry.h"
++
++namespace ops {
++class SwigluBf16DynamicQuant : public OpDef {
++public:
++    explicit SwigluBf16DynamicQuant(const char* name) : OpDef(name) {
++        this->Input("x")
++            .ParamType(REQUIRED)
++            .DataType({ge::DT_BF16})
++            .Format({ge::FORMAT_ND})
++            .UnknownShapeFormat({ge::FORMAT_ND})
++            .AutoContiguous();
++        this->Output("y")
++            .ParamType(REQUIRED)
++            .DataType({ge::DT_INT8})
++            .Format({ge::FORMAT_ND})
++            .UnknownShapeFormat({ge::FORMAT_ND})
++            .AutoContiguous();
++        this->Output("scale")
++            .ParamType(REQUIRED)
++            .DataType({ge::DT_FLOAT})
++            .Format({ge::FORMAT_ND})
++            .UnknownShapeFormat({ge::FORMAT_ND})
++            .AutoContiguous();
++        this->Attr("aiv_limit").AttrType(REQUIRED).Int(0);
++        this->AICore().AddConfig("ascend910_93");
++    }
++};
++OP_ADD(SwigluBf16DynamicQuant);
++}  // namespace ops
+diff --git a/csrc/attention/swiglu_bf16_dynamic_quant/op_host/swiglu_bf16_dynamic_quant_infershape.cpp b/csrc/attention/swiglu_bf16_dynamic_quant/op_host/swiglu_bf16_dynamic_quant_infershape.cpp
+new file mode 100644
+index 000000000..f16d7deac
+--- /dev/null
++++ b/csrc/attention/swiglu_bf16_dynamic_quant/op_host/swiglu_bf16_dynamic_quant_infershape.cpp
+@@ -0,0 +1,26 @@
++// SPDX-License-Identifier: Apache-2.0
++#include "register/op_impl_registry.h"
++
++namespace {
++ge::graphStatus inferShape(gert::InferShapeContext* context) {
++    const auto* xShape = context->GetInputShape(0);
++    auto* yShape = context->GetOutputShape(0);
++    auto* sShape = context->GetOutputShape(1);
++    if (xShape == nullptr || yShape == nullptr || sShape == nullptr || xShape->GetDimNum() != 2) {
++        return ge::GRAPH_FAILED;
++    }
++    const int64_t numRows = xShape->GetDim(0);
++    const int64_t halfCols = xShape->GetDim(1) / 2;
++    *yShape = gert::Shape({numRows, halfCols});
++    *sShape = gert::Shape({numRows});
++    return ge::GRAPH_SUCCESS;
++}
++
++ge::graphStatus inferDataType(gert::InferDataTypeContext* context) {
++    context->SetOutputDataType(0, ge::DT_INT8);
++    context->SetOutputDataType(1, ge::DT_FLOAT);
++    return ge::GRAPH_SUCCESS;
++}
++}  // namespace
++
++IMPL_OP_INFERSHAPE(SwigluBf16DynamicQuant).InferShape(inferShape).InferDataType(inferDataType);
+diff --git a/csrc/attention/swiglu_bf16_dynamic_quant/op_host/swiglu_bf16_dynamic_quant_tiling.cpp b/csrc/attention/swiglu_bf16_dynamic_quant/op_host/swiglu_bf16_dynamic_quant_tiling.cpp
+new file mode 100644
+index 000000000..43fa1e881
+--- /dev/null
++++ b/csrc/attention/swiglu_bf16_dynamic_quant/op_host/swiglu_bf16_dynamic_quant_tiling.cpp
+@@ -0,0 +1,69 @@
++// SPDX-License-Identifier: Apache-2.0
++#include "register/op_impl_registry.h"
++#include "swiglu_bf16_dynamic_quant_tiling.h"
++#include "tiling/platform/platform_ascendc.h"
++#include <algorithm>
++#include <cstdint>
++
++namespace optiling {
++namespace {
++ge::graphStatus tileSwigluBf16DynamicQuant(gert::TilingContext* context) {
++    auto* xShape = context->GetInputShape(0);
++    auto* attrs = context->GetAttrs();
++    auto* platformInfo = context->GetPlatformInfo();
++    if (xShape == nullptr || attrs == nullptr || platformInfo == nullptr) {
++        return ge::GRAPH_FAILED;
++    }
++    const auto* aivLimit = attrs->GetInt(0);
++    if (aivLimit == nullptr || *aivLimit <= 0) {
++        return ge::GRAPH_FAILED;
++    }
++    const auto& storage = xShape->GetStorageShape();
++    if (storage.GetDimNum() != 2) {
++        return ge::GRAPH_FAILED;
++    }
++    const int64_t numRows = storage.GetDim(0);
++    const int64_t totalCols = storage.GetDim(1);
++    if (numRows <= 0 || totalCols <= 0 || (totalCols % 128) != 0) {
++        return ge::GRAPH_FAILED;
++    }
++    const int64_t halfCols = totalCols / 2;
++    // Single-pass UB budget: 2 * halfCols * 4B + halfCols * 1B + ~2KB <= 188KB => halfCols <= 20480
++    if (halfCols > 16384 || (halfCols % 64) != 0) {
++        return ge::GRAPH_FAILED;
++    }
++
++    auto platform = platform_ascendc::PlatformAscendC(platformInfo);
++    const int64_t maxAiv = std::min<int64_t>(platform.GetCoreNumAiv(), *aivLimit);
++    if (maxAiv <= 0) {
++        return ge::GRAPH_FAILED;
++    }
++    const int64_t coreNum = std::min<int64_t>(numRows, maxAiv);
++    const int64_t rowPerTailCore = numRows / coreNum;
++    const int64_t headCoreNum = numRows % coreNum;
++    const int64_t rowPerHeadCore = (headCoreNum > 0) ? (rowPerTailCore + 1) : rowPerTailCore;
++
++    SwigluBf16DynamicQuantTilingData data;
++    data.set_numRows(static_cast<int32_t>(numRows));
++    data.set_halfCols(static_cast<int32_t>(halfCols));
++    data.set_coreNum(static_cast<int32_t>(coreNum));
++    data.set_headCoreNum(static_cast<int32_t>(headCoreNum));
++    data.set_rowPerHeadCore(static_cast<int32_t>(rowPerHeadCore));
++    data.set_rowPerTailCore(static_cast<int32_t>(rowPerTailCore));
++
++    auto* raw = context->GetRawTilingData();
++    auto* workspace = context->GetWorkspaceSizes(1);
++    if (raw == nullptr || raw->GetCapacity() < data.GetDataSize() || workspace == nullptr) {
++        return ge::GRAPH_FAILED;
++    }
++    data.SaveToBuffer(raw->GetData(), raw->GetCapacity());
++    raw->SetDataSize(data.GetDataSize());
++    workspace[0] = 0;
++    context->SetBlockDim(static_cast<uint32_t>(coreNum));
++    context->SetTilingKey(0);
++    return ge::GRAPH_SUCCESS;
++}
++}  // namespace
++
++IMPL_OP_OPTILING(SwigluBf16DynamicQuant).Tiling(tileSwigluBf16DynamicQuant);
++}  // namespace optiling
+diff --git a/csrc/attention/swiglu_bf16_dynamic_quant/op_host/swiglu_bf16_dynamic_quant_tiling.h b/csrc/attention/swiglu_bf16_dynamic_quant/op_host/swiglu_bf16_dynamic_quant_tiling.h
+new file mode 100644
+index 000000000..a8cf21ad7
+--- /dev/null
++++ b/csrc/attention/swiglu_bf16_dynamic_quant/op_host/swiglu_bf16_dynamic_quant_tiling.h
+@@ -0,0 +1,16 @@
++// SPDX-License-Identifier: Apache-2.0
++#pragma once
++
++#include "register/tilingdata_base.h"
++
++namespace optiling {
++BEGIN_TILING_DATA_DEF(SwigluBf16DynamicQuantTilingData)
++TILING_DATA_FIELD_DEF(int32_t, numRows);
++TILING_DATA_FIELD_DEF(int32_t, halfCols);
++TILING_DATA_FIELD_DEF(int32_t, coreNum);
++TILING_DATA_FIELD_DEF(int32_t, headCoreNum);
++TILING_DATA_FIELD_DEF(int32_t, rowPerHeadCore);
++TILING_DATA_FIELD_DEF(int32_t, rowPerTailCore);
++END_TILING_DATA_DEF;
++REGISTER_TILING_DATA_CLASS(SwigluBf16DynamicQuant, SwigluBf16DynamicQuantTilingData)
++}  // namespace optiling
+diff --git a/csrc/attention/swiglu_bf16_dynamic_quant/op_kernel/swiglu_bf16_dynamic_quant.cpp b/csrc/attention/swiglu_bf16_dynamic_quant/op_kernel/swiglu_bf16_dynamic_quant.cpp
+new file mode 100644
+index 000000000..dbb3b36bb
+--- /dev/null
++++ b/csrc/attention/swiglu_bf16_dynamic_quant/op_kernel/swiglu_bf16_dynamic_quant.cpp
+@@ -0,0 +1,216 @@
++// SPDX-License-Identifier: Apache-2.0
++#include "swiglu_bf16_dynamic_quant_tiling_data.h"
++#include "kernel_operator.h"
++#include <cstdint>
++
++using namespace AscendC;
++
++namespace {
++constexpr uint32_t kElemPerRepFp32 = 64u;
++constexpr uint32_t kMaxRepeat = 255u;
++constexpr float kInt8Max = 127.0f;
++constexpr float kInvInt8Max = 1.0f / 127.0f;
++constexpr int32_t kScaleChunk = 64;
++
++__aicore__ inline void ReduceMaxInplaceFp32(const LocalTensor<float>& src, uint32_t count) {
++    uint64_t reps = count >> 6;
++    uint64_t offsets = reps << 6;
++    uint64_t rems = count & 0x3fu;
++    if (reps > 1) {
++        if (reps - 1 > kMaxRepeat) {
++            Max(src, src[kElemPerRepFp32], src, kElemPerRepFp32, kMaxRepeat, {1, 1, 1, 0, 8, 0});
++            PipeBarrier<PIPE_V>();
++            Max(src, src[kElemPerRepFp32 * (kMaxRepeat + 1)], src, kElemPerRepFp32,
++                static_cast<uint8_t>(reps - kMaxRepeat - 1), {1, 1, 1, 0, 8, 0});
++        } else {
++            Max(src, src[kElemPerRepFp32], src, kElemPerRepFp32, static_cast<uint8_t>(reps - 1), {1, 1, 1, 0, 8, 0});
++        }
++        PipeBarrier<PIPE_V>();
++    }
++    if (rems > 0 && offsets > 0) {
++        Max(src, src[offsets], src, static_cast<uint64_t>(rems), 1, {1, 1, 1, 0, 8, 0});
++        PipeBarrier<PIPE_V>();
++    }
++    uint32_t mask = (reps > 0) ? kElemPerRepFp32 : count;
++    WholeReduceMax(src, src, mask, 1, 8, 1, 8);
++}
++
++__aicore__ inline void MulBroadcast8(const LocalTensor<float>& dst, const LocalTensor<float>& src,
++                                     const LocalTensor<float>& brcb8, uint32_t count) {
++    uint32_t reps = count >> 6;
++    uint32_t off = 0;
++    while (reps > 0) {
++        uint32_t cur = (reps > kMaxRepeat) ? kMaxRepeat : reps;
++        Mul(dst[off], src[off], brcb8, kElemPerRepFp32, static_cast<uint8_t>(cur), {1, 1, 0, 8, 8, 0});
++        off += cur * kElemPerRepFp32;
++        reps -= cur;
++    }
++}
++
++class SwigluBf16DynamicQuantKernel {
++public:
++    __aicore__ inline void Init(GM_ADDR x, GM_ADDR y, GM_ADDR scale,
++                                const SwigluBf16DynamicQuantTilingData* __restrict tiling, TPipe* pipe) {
++        pPipe = pipe;
++        halfCols = static_cast<uint32_t>(tiling->halfCols);
++        totalCols = halfCols * 2u;
++        uint32_t blockIdx = GetBlockIdx();
++        int64_t startRow = 0;
++        if (blockIdx < static_cast<uint32_t>(tiling->headCoreNum)) {
++            rowCount = tiling->rowPerHeadCore;
++            startRow = static_cast<int64_t>(blockIdx) * tiling->rowPerHeadCore;
++        } else {
++            rowCount = tiling->rowPerTailCore;
++            startRow = static_cast<int64_t>(tiling->headCoreNum) * tiling->rowPerHeadCore +
++                       static_cast<int64_t>(blockIdx - static_cast<uint32_t>(tiling->headCoreNum)) *
++                           tiling->rowPerTailCore;
++        }
++
++        xGm.SetGlobalBuffer(reinterpret_cast<__gm__ bfloat16_t*>(x) + startRow * totalCols,
++                            static_cast<uint64_t>(rowCount) * totalCols);
++        yGm.SetGlobalBuffer(reinterpret_cast<__gm__ int8_t*>(y) + startRow * halfCols,
++                            static_cast<uint64_t>(rowCount) * halfCols);
++        scaleGm.SetGlobalBuffer(reinterpret_cast<__gm__ float*>(scale) + startRow,
++                                static_cast<uint64_t>(rowCount));
++
++        // Double-buffer input when UB fits comfortably (halfCols <= 8704 -> 150KB < 192KB)
++        inBufNum = (halfCols <= 8704u) ? 2 : 1;
++        pPipe->InitBuffer(inQueue, inBufNum, totalCols * sizeof(bfloat16_t));
++        pPipe->InitBuffer(outQueue, 2, halfCols * sizeof(int8_t));
++        pPipe->InitBuffer(x1Buf, halfCols * sizeof(float));
++        pPipe->InitBuffer(tmpBuf, halfCols * sizeof(float));
++        pPipe->InitBuffer(constBuf, 128u * sizeof(float));
++        pPipe->InitBuffer(scaleQueue, 2, kScaleChunk * sizeof(float));
++    }
++
++    __aicore__ inline void Process() {
++        if (rowCount <= 0) {
++            return;
++        }
++        LocalTensor<float> cAll = constBuf.Get<float>();
++        LocalTensor<float> constScale = cAll[0];
++        LocalTensor<float> constInvScale = cAll[8];
++        LocalTensor<float> quantScaleTmp = cAll[16];
++        LocalTensor<float> brcbTmp = cAll[64];  // Brcb writes 64 floats (256B)
++        Duplicate<float>(constScale, kInt8Max, 8);
++        Duplicate<float>(constInvScale, kInvInt8Max, 8);
++        PipeBarrier<PIPE_V>();
++
++        LocalTensor<float> x1Fp32 = x1Buf.Get<float>();
++        LocalTensor<float> tmpFp32 = tmpBuf.Get<float>();
++        LocalTensor<bfloat16_t> bf16Tmp = tmpFp32.ReinterpretCast<bfloat16_t>();
++        LocalTensor<int16_t> tmpInt16 = tmpFp32.ReinterpretCast<int16_t>();
++        LocalTensor<half> tmpHalf = tmpFp32.ReinterpretCast<half>()[halfCols];
++
++        int32_t scaleBase = 0;
++        LocalTensor<float> scaleLocal = scaleQueue.AllocTensor<float>();
++
++        for (int32_t r = 0; r < rowCount; ++r) {
++            // 1. CopyIn [x1, x2]
++            LocalTensor<bfloat16_t> inLocal = inQueue.AllocTensor<bfloat16_t>();
++            DataCopy(inLocal, xGm[static_cast<uint64_t>(r) * totalCols], totalCols);
++            inQueue.EnQue(inLocal);
++
++            inLocal = inQueue.DeQue<bfloat16_t>();
++            // 2. Compute exact FP32 SwiGLU: silu(x1) * x2
++            Cast(x1Fp32, inLocal[0], RoundMode::CAST_NONE, halfCols);
++            PipeBarrier<PIPE_V>();
++            Muls(tmpFp32, x1Fp32, -1.0f, halfCols);
++            PipeBarrier<PIPE_V>();
++            Exp(tmpFp32, tmpFp32, halfCols);
++            PipeBarrier<PIPE_V>();
++            Adds(tmpFp32, tmpFp32, 1.0f, halfCols);
++            PipeBarrier<PIPE_V>();
++            Div(x1Fp32, x1Fp32, tmpFp32, halfCols);
++            PipeBarrier<PIPE_V>();
++            Cast(tmpFp32, inLocal[halfCols], RoundMode::CAST_NONE, halfCols);
++            PipeBarrier<PIPE_V>();
++            inQueue.FreeTensor(inLocal);
++
++            Mul(x1Fp32, x1Fp32, tmpFp32, halfCols);
++            PipeBarrier<PIPE_V>();
++
++            // 3. Exact BF16 round-trip (matches torch_npu.npu_swiglu to 0 ULP)
++            Cast(bf16Tmp, x1Fp32, RoundMode::CAST_RINT, halfCols);
++            PipeBarrier<PIPE_V>();
++            Cast(x1Fp32, bf16Tmp, RoundMode::CAST_NONE, halfCols);
++            PipeBarrier<PIPE_V>();
++
++            // 4. Exact CANN DynamicQuant (verbatim from dynamic_quant_db.h)
++            Abs(tmpFp32, x1Fp32, halfCols);
++            PipeBarrier<PIPE_V>();
++            ReduceMaxInplaceFp32(tmpFp32, halfCols);
++            PipeBarrier<PIPE_V>();
++            Brcb(brcbTmp, tmpFp32, 1, {1, 8});
++            PipeBarrier<PIPE_V>();
++            Div(quantScaleTmp, constScale, brcbTmp, 8);
++            PipeBarrier<PIPE_V>();
++            MulBroadcast8(x1Fp32, x1Fp32, quantScaleTmp, halfCols);
++            PipeBarrier<PIPE_V>();
++
++            const int32_t sIdx = r - scaleBase;
++            uint64_t mask[2] = {1ULL << (sIdx & 7), 0ULL};
++            Mul(scaleLocal[sIdx & ~7], brcbTmp, constInvScale, mask, 1, {1, 1, 0, 8, 8, 0});
++
++            Cast(tmpInt16, x1Fp32, RoundMode::CAST_RINT, halfCols);
++            PipeBarrier<PIPE_V>();
++            Cast(tmpHalf, tmpInt16, RoundMode::CAST_ROUND, halfCols);
++            PipeBarrier<PIPE_V>();
++
++            LocalTensor<int8_t> outLocal = outQueue.AllocTensor<int8_t>();
++            Cast(outLocal, tmpHalf, RoundMode::CAST_TRUNC, halfCols);
++            PipeBarrier<PIPE_V>();
++            outQueue.EnQue(outLocal);
++
++            outLocal = outQueue.DeQue<int8_t>();
++            DataCopy(yGm[static_cast<uint64_t>(r) * halfCols], outLocal, halfCols);
++            outQueue.FreeTensor(outLocal);
++
++            if (sIdx + 1 == kScaleChunk || r + 1 == rowCount) {
++                const uint32_t sCount = static_cast<uint32_t>(sIdx + 1);
++                scaleQueue.EnQue(scaleLocal);
++                scaleLocal = scaleQueue.DeQue<float>();
++                DataCopyExtParams sParams{1, static_cast<uint32_t>(sCount * sizeof(float)), 0, 0, 0};
++                DataCopyPad(scaleGm[scaleBase], scaleLocal, sParams);
++                scaleQueue.FreeTensor(scaleLocal);
++                scaleBase = r + 1;
++                if (r + 1 < rowCount) {
++                    scaleLocal = scaleQueue.AllocTensor<float>();
++                }
++            }
++        }
++    }
++
++private:
++    TPipe* pPipe = nullptr;
++    uint32_t halfCols = 0;
++    uint32_t totalCols = 0;
++    int32_t rowCount = 0;
++    int32_t inBufNum = 1;
++
++    GlobalTensor<bfloat16_t> xGm;
++    GlobalTensor<int8_t> yGm;
++    GlobalTensor<float> scaleGm;
++
++    TQue<QuePosition::VECIN, 2> inQueue;
++    TQue<QuePosition::VECOUT, 2> outQueue;
++    TQue<QuePosition::VECOUT, 2> scaleQueue;
++    TBuf<TPosition::VECCALC> x1Buf;
++    TBuf<TPosition::VECCALC> tmpBuf;
++    TBuf<TPosition::VECCALC> constBuf;
++};
++}  // namespace
++
++extern "C" __global__ __aicore__ void swiglu_bf16_dynamic_quant(
++    GM_ADDR x, GM_ADDR y, GM_ADDR scale, GM_ADDR workspace, GM_ADDR tiling) {
++    KERNEL_TASK_TYPE_DEFAULT(KERNEL_TYPE_AIV_ONLY);
++    REGISTER_TILING_DEFAULT(SwigluBf16DynamicQuantTilingData);
++    GET_TILING_DATA(tilingData, tiling);
++    if (GetBlockIdx() >= static_cast<uint32_t>(tilingData.coreNum)) {
++        return;
++    }
++    TPipe pipe;
++    SwigluBf16DynamicQuantKernel op;
++    op.Init(x, y, scale, &tilingData, &pipe);
++    op.Process();
++}
+diff --git a/csrc/attention/swiglu_bf16_dynamic_quant/op_kernel/swiglu_bf16_dynamic_quant_tiling_data.h b/csrc/attention/swiglu_bf16_dynamic_quant/op_kernel/swiglu_bf16_dynamic_quant_tiling_data.h
+new file mode 100644
+index 000000000..18cdeb0a7
+--- /dev/null
++++ b/csrc/attention/swiglu_bf16_dynamic_quant/op_kernel/swiglu_bf16_dynamic_quant_tiling_data.h
+@@ -0,0 +1,12 @@
++// SPDX-License-Identifier: Apache-2.0
++#pragma once
++#include <cstdint>
++
++struct SwigluBf16DynamicQuantTilingData {
++    int32_t numRows;
++    int32_t halfCols;
++    int32_t coreNum;
++    int32_t headCoreNum;
++    int32_t rowPerHeadCore;
++    int32_t rowPerTailCore;
++};
+diff --git a/csrc/attention/swiglu_bf16_dynamic_quant/swiglu_bf16_dynamic_quant_torch_adpt.h b/csrc/attention/swiglu_bf16_dynamic_quant/swiglu_bf16_dynamic_quant_torch_adpt.h
+new file mode 100644
+index 000000000..978cc1eaf
+--- /dev/null
++++ b/csrc/attention/swiglu_bf16_dynamic_quant/swiglu_bf16_dynamic_quant_torch_adpt.h
+@@ -0,0 +1,45 @@
++// SPDX-License-Identifier: Apache-2.0
++#pragma once
++
++#include "../../aclnn_torch_adapter/op_api_common.h"
++#include <acl/acl_rt.h>
++#include <torch_npu/csrc/core/npu/NPUGuard.h>
++#include <cstdint>
++#include <tuple>
++
++namespace vllm_ascend {
++using at::Tensor;
++
++inline std::tuple<Tensor, Tensor> swigluBf16DynamicQuant(const Tensor& x) {
++    TORCH_CHECK(x.dim() == 2 && x.scalar_type() == at::kBFloat16,
++                "swiglu_bf16_dynamic_quant expects 2D bfloat16 tensor [M, 2N]");
++    const int64_t numRows = x.size(0);
++    const int64_t totalCols = x.size(1);
++    TORCH_CHECK(totalCols > 0 && (totalCols % 128) == 0 && (totalCols / 2) <= 16384,
++                "swiglu_bf16_dynamic_quant expects even last dim multiple of 128 and <= 32768, got ", totalCols);
++    const int64_t halfCols = totalCols / 2;
++
++    c10_npu::NPUGuard guard(x.device());
++    Tensor xContig = x.contiguous();
++    Tensor y = at::empty({numRows, halfCols}, x.options().dtype(at::kChar));
++    Tensor scale = at::empty({numRows}, x.options().dtype(at::kFloat));
++    if (numRows == 0) {
++        return std::make_tuple(y, scale);
++    }
++
++    uint32_t vectorCores = 0;
++    const auto status = aclrtGetResInCurrentThread(ACL_RT_DEV_RES_VECTOR_CORE, &vectorCores);
++    TORCH_CHECK(status == ACL_SUCCESS && vectorCores > 0, "Could not query available AIV cores: ", status);
++    const int64_t availableAiv = vectorCores;
++    EXEC_NPU_CMD(aclnnSwigluBf16DynamicQuant, xContig, availableAiv, y, scale);
++    return std::make_tuple(y, scale);
++}
++
++inline std::tuple<Tensor, Tensor> swigluBf16DynamicQuantMeta(const Tensor& x) {
++    const int64_t numRows = x.size(0);
++    const int64_t halfCols = x.size(1) / 2;
++    return std::make_tuple(
++        at::empty({numRows, halfCols}, x.options().dtype(at::kChar)),
++        at::empty({numRows}, x.options().dtype(at::kFloat)));
++}
++}  // namespace vllm_ascend
+diff --git a/csrc/build_aclnn.sh b/csrc/build_aclnn.sh
+index 1335928cf..bbe7a87d2 100755
+--- a/csrc/build_aclnn.sh
++++ b/csrc/build_aclnn.sh
+@@ -142,6 +142,9 @@ elif [[ "$SOC_VERSION" =~ ^ascend910_93 ]]; then
+ 
+     CUSTOM_OPS_ARRAY=(
+         "fused_transpose_gated_rmsnorm"
++        "swiglu_bf16_dynamic_quant"
++        "gated_rmsnorm_bf16_dynamic_quant"
++        "add_rms_norm_bf16_dynamic_quant"
+         "fast_concat_qkv_beta"
+         "chunk_gated_delta_rule_fwd_h_vllm"
+         "scatter_nd_update_sk"
+diff --git a/csrc/torch_binding.cpp b/csrc/torch_binding.cpp
+index 8311ae925..f3b2e081b 100644
+--- a/csrc/torch_binding.cpp
++++ b/csrc/torch_binding.cpp
+@@ -34,6 +34,9 @@
+ #include "moe/rms_norm_cast/rms_norm_cast_torch_adpt.h"
+ #include "attention/fast_concat_qkv_beta/fast_concat_qkv_beta_torch_adpt.h"
+ #include "attention/fused_transpose_gated_rmsnorm/fused_transpose_gated_rmsnorm_torch_adpt.h"
++#include "attention/swiglu_bf16_dynamic_quant/swiglu_bf16_dynamic_quant_torch_adpt.h"
++#include "attention/gated_rmsnorm_bf16_dynamic_quant/gated_rmsnorm_bf16_dynamic_quant_torch_adpt.h"
++#include "attention/add_rms_norm_bf16_dynamic_quant/add_rms_norm_bf16_dynamic_quant_torch_adpt.h"
+ #include "attention/mega_post_sfa_gate/mega_post_sfa_gate_torch_adpt.h"
+ #include "mc2/dispatch_ffn_combine/dispatch_ffn_combine_torch_adpt.h"
+ #include "gmm/grouped_matmul_swiglu_quant_weight_nz_tensor_list/grouped_matmul_swiglu_quant_torch_adpt.h"
+@@ -3352,6 +3355,12 @@ TORCH_LIBRARY_EXPAND(CONCAT(_C, _ascend), ops)
+             "int num_actual_tokens, float eps, bool is_silu, Tensor(a!) out) -> Tensor(a!)");
+     ops.impl("fused_transpose_gated_rmsnorm.out", torch::kPrivateUse1, &vllm_ascend::fusedTransposeGatedRmsnormImpl);
+     ops.impl("fused_transpose_gated_rmsnorm", torch::kPrivateUse1, &vllm_ascend::fusedTransposeGatedRmsnorm);
++    ops.def("swiglu_bf16_dynamic_quant(Tensor x) -> (Tensor y, Tensor scale)");
++    ops.impl("swiglu_bf16_dynamic_quant", torch::kPrivateUse1, &vllm_ascend::swigluBf16DynamicQuant);
++    ops.def("gated_rmsnorm_bf16_dynamic_quant(Tensor x, Tensor z, Tensor weight, float eps=1e-6) -> (Tensor y, Tensor scale)");
++    ops.impl("gated_rmsnorm_bf16_dynamic_quant", torch::kPrivateUse1, &vllm_ascend::gatedRmsnormBf16DynamicQuant);
++    ops.def("add_rms_norm_bf16_dynamic_quant(Tensor x1, Tensor x2, Tensor gamma, float eps=1e-6) -> (Tensor y, Tensor scale, Tensor x_out)");
++    ops.impl("add_rms_norm_bf16_dynamic_quant", torch::kPrivateUse1, &vllm_ascend::addRmsNormBf16DynamicQuant);
+     ops.def("mega_post_sfa_gate(Tensor attn_out, Tensor gate_raw, int t_local, int tp_size, int chunk_size, int gate_cap, int o_cap) -> Tensor");
+     ops.impl("mega_post_sfa_gate", torch::kPrivateUse1, &vllm_ascend::megaPostSfaGate);
+ 
+diff --git a/csrc/torch_binding_meta.cpp b/csrc/torch_binding_meta.cpp
+index 430c107c6..b7f18fb44 100644
+--- a/csrc/torch_binding_meta.cpp
++++ b/csrc/torch_binding_meta.cpp
+@@ -8,6 +8,9 @@
+ #include "utils.h"
+ #include "attention/fast_concat_qkv_beta/fast_concat_qkv_beta_torch_adpt.h"
+ #include "attention/fused_transpose_gated_rmsnorm/fused_transpose_gated_rmsnorm_torch_adpt.h"
++#include "attention/swiglu_bf16_dynamic_quant/swiglu_bf16_dynamic_quant_torch_adpt.h"
++#include "attention/gated_rmsnorm_bf16_dynamic_quant/gated_rmsnorm_bf16_dynamic_quant_torch_adpt.h"
++#include "attention/add_rms_norm_bf16_dynamic_quant/add_rms_norm_bf16_dynamic_quant_torch_adpt.h"
+ #include "attention/mega_post_sfa_gate/mega_post_sfa_gate_torch_adpt.h"
+ #include "attention/causal_conv1d_update_packed_qkv_beta/causal_conv1d_update_packed_qkv_beta_meta.h"
+ #include "attention/attn_res_fwd_with_expert_add/attn_res_fwd_with_expert_add_meta.h"
+@@ -1759,6 +1762,9 @@ TORCH_LIBRARY_IMPL_EXPAND(CONCAT(_C, _ascend), Meta, ops) {
+     ops.impl("fast_concat_qkv_beta", &vllm_ascend::fastConcatQkvBetaMeta);
+     ops.impl("fused_transpose_gated_rmsnorm", &vllm_ascend::fusedTransposeGatedRmsnormMeta);
+     ops.impl("fused_transpose_gated_rmsnorm.out", &vllm_ascend::fusedTransposeGatedRmsnormOutMeta);
++    ops.impl("swiglu_bf16_dynamic_quant", &vllm_ascend::swigluBf16DynamicQuantMeta);
++    ops.impl("gated_rmsnorm_bf16_dynamic_quant", &vllm_ascend::gatedRmsnormBf16DynamicQuantMeta);
++    ops.impl("add_rms_norm_bf16_dynamic_quant", &vllm_ascend::addRmsNormBf16DynamicQuantMeta);
+     ops.impl("mega_post_sfa_gate", &vllm_ascend::megaPostSfaGateMeta);
+     // transpose_kv_cache_by_block
+     ops.impl("transpose_kv_cache_by_block", &vllm_ascend::meta::transpose_kv_cache_by_block_meta);
+diff --git a/vllm_ascend/attention/attention_int8_gqa.py b/vllm_ascend/attention/attention_int8_gqa.py
+index 699aeb516..78cc5d739 100644
+--- a/vllm_ascend/attention/attention_int8_gqa.py
++++ b/vllm_ascend/attention/attention_int8_gqa.py
+@@ -192,6 +192,7 @@ class AscendQFA3Int8Impl(AscendAttentionBackendImpl):
+         # host->device copy (aclrtMemcpy is rejected in GLOBAL capture).
+         self._p_scale = None
+         self._ones_v_scale = None
++        self._empty_lse = None
+ 
+     def _validate_supported_config(self) -> None:
+         """Reject unsupported combinations up front (review findings).
+@@ -219,10 +220,12 @@ class AscendQFA3Int8Impl(AscendAttentionBackendImpl):
+             )
+ 
+     def _capture_safe_constants(self, device):
+-        """p_scale, built once per device."""
++        """p_scale and empty LSE buffer, built once per device."""
+         if self._p_scale is None or self._p_scale.device != device:
+             self._p_scale = torch.tensor([QFA_INT8_SCALE_LEVEL], dtype=torch.float32, device=device)
+-        return self._p_scale
++        if self._empty_lse is None or self._empty_lse.device != device:
++            self._empty_lse = torch.empty((0,), dtype=torch.float32, device=device)
++        return self._p_scale, self._empty_lse
+ 
+     # ------------------------------------------------------------------
+     # per-step derivations (graph-replay safe; shared across layers via
+@@ -381,13 +384,10 @@ class AscendQFA3Int8Impl(AscendAttentionBackendImpl):
+         # Padded rows arrive clamped to slot 0 (null block), keeping shapes
+         # static for aclgraph capture.
+         from vllm_ascend.ops.triton.qfa_kv_scatter import (
+-            scatter_k_descale,
+-            scatter_kv_payload,
++            scatter_kv_and_descale,
+         )
+ 
+-        scatter_kv_payload(k_int8, k_nz, (pages, pos))
+-        scatter_kv_payload(v_int8, v_nz, (pages, pos))
+-        scatter_k_descale(k_descale_tok, k_descale, (pages, pos))
++        scatter_kv_and_descale(k_int8, v_int8, k_descale_tok, k_nz, k_descale, v_nz, (pages, pos))
+ 
+         notify_kv_cache_written()
+         return query, key, value, output
+@@ -465,7 +465,7 @@ class AscendQFA3Int8Impl(AscendAttentionBackendImpl):
+         q_int8, q_descale = torch_npu.npu_dynamic_quant(query[:num_tokens], dst_type=torch.int8)
+         q_descale_nt = q_descale.t().contiguous()  # NT: (Q_N, Q_T)
+ 
+-        p_scale = self._capture_safe_constants(query.device)
++        p_scale, empty_lse = self._capture_safe_constants(query.device)
+ 
+         cu_seqlens_q, seqused_kv = self._step_lengths(attn_metadata, num_tokens)
+         max_seqlen_q = attn_metadata.max_query_len or num_tokens
+@@ -479,6 +479,8 @@ class AscendQFA3Int8Impl(AscendAttentionBackendImpl):
+             paged_metadata = self._step_paged_metadata(attn_metadata, cu_seqlens_q, seqused_kv, max_seqlen_q, mask_mode)
+ 
+             options = self._step_qfa_options(attn_metadata, cu_seqlens_q, seqused_kv, max_seqlen_q, mask_mode)
++            out_slice = output[:num_tokens].view(num_tokens, self.num_heads, self.head_size)
++            use_direct_out = out_slice.is_contiguous()
+             attn_out, _ = flashinfer.quant_flash_attn(
+                 q_int8,
+                 k_nz,
+@@ -492,9 +494,11 @@ class AscendQFA3Int8Impl(AscendAttentionBackendImpl):
+                 softmax_scale=self.scale,
+                 win_left=-1,
+                 win_right=-1,
++                out=(out_slice, empty_lse) if use_direct_out else None,
+                 **options,
+             )
+-            output[:num_tokens] = attn_out.view(num_tokens, self.num_heads, self.head_size)
++            if not use_direct_out or attn_out.data_ptr() != out_slice.data_ptr():
++                out_slice.copy_(attn_out.view(num_tokens, self.num_heads, self.head_size))
+             return output
+ 
+     def _qfa_block_table(self, attn_metadata, batch_size: int) -> torch.Tensor:
+diff --git a/vllm_ascend/attention/gdn.py b/vllm_ascend/attention/gdn.py
+index f5d1ecf71..aab0761db 100644
+--- a/vllm_ascend/attention/gdn.py
++++ b/vllm_ascend/attention/gdn.py
+@@ -27,12 +27,15 @@ from fla_npu.ops.ascendc import (
+     recurrent_gated_delta_rule,
+ )
+ from torch import nn
++from vllm import envs
+ from vllm.compilation.breakable_cudagraph import eager_break_during_capture
+ from vllm.distributed import get_pcp_group
+ from vllm.distributed.parallel_state import GroupCoordinator
+ from vllm.forward_context import get_forward_context
++from vllm.model_executor.layers.fusion.quant_activation import QuantizedActivation
+ from vllm.model_executor.layers.mamba.gdn.base import GatedDeltaNetAttention
+ from vllm.model_executor.layers.mamba.mamba_utils import MambaStateShapeCalculator
++from vllm.model_executor.layers.quantization.utils.quant_utils import kInt8DynamicTokenSym
+ from vllm.model_executor.utils import replace_parameter
+ from vllm.third_party.flash_linear_attention.ops.fused_recurrent import fused_recurrent_gated_delta_rule
+ from vllm.third_party.flash_linear_attention.ops.l2norm import l2norm_fwd
+@@ -53,6 +56,7 @@ from vllm_ascend.device.hardware_profile import (
+     HardwareCapability,
+     get_current_hardware_profile,
+ )
++from vllm_ascend.models.common.ops.fused_norm_quant import get_ascend_input_quant_key
+ from vllm_ascend.ops.gdn_checkpoint import ensure_gdn_checkpoint_workspace, run_gdn_checkpoint_prefill
+ from vllm_ascend.ops.tilelang.gdn_recoverssm_adapter import gdn_recoverssm_verify, uses_tilelang_gdn_recovery
+ from vllm_ascend.ops.triton.fla.chunk import chunk_gated_delta_rule
+@@ -574,7 +578,7 @@ class AscendGatedDeltaNetAttention(GatedDeltaNetAttention):
+ 
+     def forward(
+         self,
+-        hidden_states: torch.Tensor,
++        hidden_states: torch.Tensor | QuantizedActivation,
+         output: torch.Tensor = None,
+     ):
+         """
+@@ -595,7 +599,14 @@ class AscendGatedDeltaNetAttention(GatedDeltaNetAttention):
+         )
+         if pcp_group is not None:
+             hidden_states = torch.ops.vllm.pcp_gather_tokens(hidden_states, pcp_group.world_size, self.prefix)
+-        num_tokens = hidden_states.size(0)
++        if isinstance(hidden_states, QuantizedActivation):
++            num_tokens = hidden_states.data.size(0)
++            act_dtype = hidden_states.orig_dtype
++            act_device = hidden_states.data.device
++        else:
++            num_tokens = hidden_states.size(0)
++            act_dtype = hidden_states.dtype
++            act_device = hidden_states.device
+         core_attn_out = None
+         input_is_scatter_ordered = False
+         packed_qkvz = None
+@@ -609,6 +620,30 @@ class AscendGatedDeltaNetAttention(GatedDeltaNetAttention):
+             b = b.contiguous()
+             a = a.contiguous()
+         else:
++            # Share one bit-exact dynamic INT8 quantization across in_proj_qkvz
++            # and in_proj_ba when both consume kInt8DynamicTokenSym activations.
++            # Route through a dedicated custom op so Inductor's
++            # AddRMSNormDynamicQuantPattern does not rewrite the preceding BF16
++            # input_layernorm into FP32-internal npu_add_rms_norm_dynamic_quant,
++            # preserving strict bit-exact greedy parity with stock vllm-ascend.
++            if (
++                not isinstance(hidden_states, QuantizedActivation)
++                and not envs.VLLM_BATCH_INVARIANT
++                and hidden_states.ndim == 2
++                and hidden_states.dtype in (torch.bfloat16, torch.float16)
++                and getattr(self.in_proj_qkvz, "custom_op", None) is None
++                and getattr(self.in_proj_ba, "custom_op", None) is None
++                and get_ascend_input_quant_key(self.in_proj_qkvz) == kInt8DynamicTokenSym
++                and get_ascend_input_quant_key(self.in_proj_ba) == kInt8DynamicTokenSym
++            ):
++                q_data, q_scale = torch.ops.vllm.ascend_shared_dynamic_quant_int8(hidden_states)
++                hidden_states = QuantizedActivation(
++                    data=q_data,
++                    scale=q_scale,
++                    orig_dtype=act_dtype,
++                    orig_shape=hidden_states.shape,
++                    quant_key=kInt8DynamicTokenSym,
++                )
+             if not self.gqa_interleaved_layout and getattr(self, "use_packed_gdn", False):
+                 if torch.compiler.is_compiling():
+                     # Stream/event lifetime operations are eager-only and cannot
+@@ -619,7 +654,12 @@ class AscendGatedDeltaNetAttention(GatedDeltaNetAttention):
+                     main_stream = torch.npu.current_stream()
+                     ba_stream = _gdn_ba_stream()
+                     hidden_ready = main_stream.record_event()
+-                    hidden_states.record_stream(ba_stream)
++                    if isinstance(hidden_states, QuantizedActivation):
++                        hidden_states.data.record_stream(ba_stream)
++                        if hidden_states.scale is not None:
++                            hidden_states.scale.record_stream(ba_stream)
++                    else:
++                        hidden_states.record_stream(ba_stream)
+                     with npu_stream_switch(ba_stream):
+                         ba_stream.wait_event(hidden_ready)
+                         packed_ba, _ = self.in_proj_ba(hidden_states)
+@@ -638,7 +678,7 @@ class AscendGatedDeltaNetAttention(GatedDeltaNetAttention):
+                 # A single token already provides contiguous QKV/B/A views.
+                 if (
+                     num_tokens > 1
+-                    and mixed_qkvz.dtype == hidden_states.dtype
++                    and mixed_qkvz.dtype == act_dtype
+                     and supports_gdn_prepare(mixed_qkvz, ba, qkv_size, local_v_heads, self.head_v_dim)
+                 ):
+                     mixed_qkv, z, b, a, core_attn_out = fla_fused_gdn_prepare(
+@@ -667,26 +707,76 @@ class AscendGatedDeltaNetAttention(GatedDeltaNetAttention):
+         # ============================================================
+         # Part 2: Core Attention (Custom Op)
+         # ============================================================
++        local_v_heads = self.num_v_heads // self.tp_size
++        use_fused_gated_norm_quant = (
++            packed_qkvz is not None
++            and not use_combined_scatter
++            and pcp_group is None
++            and act_dtype == torch.bfloat16
++            and self.head_v_dim == 128
++            and local_v_heads <= 64
++            and getattr(self.norm, "norm_before_gate", False)
++            and getattr(self.norm, "activation", "swish") in ("swish", "silu")
++            and getattr(self.norm, "bias", None) is None
++            and not envs.VLLM_BATCH_INVARIANT
++            and getattr(self.out_proj, "custom_op", None) is None
++            and getattr(self.out_proj, "input_is_parallel", False)
++            and get_ascend_input_quant_key(self.out_proj) == kInt8DynamicTokenSym
++            and get_current_hardware_profile().supports(HardwareCapability.QFA_INT8_PAGED_ATTENTION)
++            and hasattr(torch.ops._C_ascend, "gated_rmsnorm_bf16_dynamic_quant")
++        )
++        if use_fused_gated_norm_quant:
++            assert packed_ba is not None
++            core_attn_out_q = torch.empty(
++                (num_tokens, local_v_heads * self.head_v_dim),
++                dtype=torch.int8,
++                device=act_device,
++            )
++            core_attn_out_scale = torch.zeros(
++                (num_tokens,),
++                dtype=torch.float32,
++                device=act_device,
++            )
++            torch.ops.vllm.qwen_gdn_packed_attention_core_norm_quant_with_output(
++                packed_qkvz,
++                packed_ba,
++                core_attn_out_q,
++                core_attn_out_scale,
++                self.prefix,
++                False,
++            )
++            out_proj_input: torch.Tensor | QuantizedActivation = QuantizedActivation(
++                data=core_attn_out_q,
++                scale=core_attn_out_scale,
++                orig_dtype=act_dtype,
++                orig_shape=(num_tokens, local_v_heads * self.head_v_dim),
++                quant_key=kInt8DynamicTokenSym,
++            )
++            out, _ = self.out_proj(out_proj_input)
++            if output is not None:
++                output[: out.shape[0]] = out
++            return out
++
+         if packed_qkvz is not None:
+             assert packed_ba is not None
+             # The packed custom op initializes every row in this buffer before
+             # recurrent GDN writes the live rows, so graph padding remains
+             # deterministic without a separate zero-fill launch.
+             core_attn_out = torch.empty(
+-                (num_tokens, self.num_v_heads // self.tp_size, self.head_v_dim),
+-                dtype=hidden_states.dtype,
+-                device=hidden_states.device,
++                (num_tokens, local_v_heads, self.head_v_dim),
++                dtype=act_dtype,
++                device=act_device,
+             )
+             if use_combined_scatter:
+                 assert metadata is not None
+                 scattered_core_attn_out = torch.empty(
+                     (
+                         metadata.pcp_scatter_idx.numel(),
+-                        self.num_v_heads // self.tp_size,
++                        local_v_heads,
+                         self.head_v_dim,
+                     ),
+-                    dtype=hidden_states.dtype,
+-                    device=hidden_states.device,
++                    dtype=act_dtype,
++                    device=act_device,
+                 )
+                 torch.ops.vllm.qwen_gdn_packed_attention_core_norm_scatter_with_output(
+                     packed_qkvz,
+@@ -711,9 +801,9 @@ class AscendGatedDeltaNetAttention(GatedDeltaNetAttention):
+         else:
+             if core_attn_out is None:
+                 core_attn_out = torch.zeros(
+-                    (num_tokens, self.num_v_heads // self.tp_size, self.head_v_dim),
+-                    dtype=hidden_states.dtype,
+-                    device=hidden_states.device,
++                    (num_tokens, local_v_heads, self.head_v_dim),
++                    dtype=act_dtype,
++                    device=act_device,
+                 )
+             torch.ops.vllm.qwen_gdn_attention_core_norm_with_output(
+                 mixed_qkv,
+@@ -761,6 +851,8 @@ class AscendGatedDeltaNetAttention(GatedDeltaNetAttention):
+         norm_scatter_out: torch.Tensor | None = None,
+         norm_scatter_idx: torch.Tensor | None = None,
+         norm_scatter_mask: torch.Tensor | None = None,
++        core_attn_out_q: torch.Tensor | None = None,
++        core_attn_out_scale: torch.Tensor | None = None,
+     ):
+         """
+         Core attention computation (called by custom op).
+@@ -857,13 +949,17 @@ class AscendGatedDeltaNetAttention(GatedDeltaNetAttention):
+                 if attn_metadata.spec_decode_metadata.use_upstream_conv
+                 else causal_conv1d_update
+             )
++            spec_conv_indices = getattr(attn_metadata, "_ascend_spec_conv_state_indices", None)
++            if spec_conv_indices is None:
++                spec_conv_indices = _normalize_causal_cache_indices(spec_causal_conv1d_meta.cache_indices)
++                attn_metadata._ascend_spec_conv_state_indices = spec_conv_indices
+             output_spec = conv_update(
+                 mixed_qkv_spec,
+                 self_kv_cache[0],
+                 conv_weights_T,
+                 bias=self.conv1d.bias,
+                 activation="silu" if self.activation else None,
+-                conv_state_indices=_normalize_causal_cache_indices(spec_causal_conv1d_meta.cache_indices),
++                conv_state_indices=spec_conv_indices,
+                 num_accepted_tokens=spec_causal_conv1d_meta.num_accepted_tokens,
+                 query_start_loc=spec_query_start_loc_device,
+                 max_query_len=self.num_spec + 1,
+@@ -1135,6 +1231,21 @@ class AscendGatedDeltaNetAttention(GatedDeltaNetAttention):
+                     )
+                 else:
+                     actual_seq_lengths = attn_metadata.spec_decode_metadata.actual_seq_lengths
++                    if attn_metadata.spec_decode_metadata.use_native_2d_state_indices:
++                        recurrent_state_indices = spec_state_indices_tensor
++                    else:
++                        recurrent_state_indices = getattr(attn_metadata, "_ascend_spec_flat_state_indices", None)
++                        if recurrent_state_indices is None:
++                            recurrent_state_indices = _flatten_recurrent_state_indices(
++                                spec_state_indices_tensor,
++                                query_spec.shape[1],
++                                spec_causal_conv1d_meta.query_start_loc,
++                            )
++                            attn_metadata._ascend_spec_flat_state_indices = recurrent_state_indices
++                    num_acc_i32 = getattr(attn_metadata, "_ascend_spec_num_accepted_i32", None)
++                    if num_acc_i32 is None:
++                        num_acc_i32 = spec_causal_conv1d_meta.num_accepted_tokens.to(torch.int32)
++                        attn_metadata._ascend_spec_num_accepted_i32 = num_acc_i32
+                     core_attn_out_spec = recurrent_gated_delta_rule(
+                         query_spec.squeeze(0),
+                         key_spec.squeeze(0),
+@@ -1144,16 +1255,8 @@ class AscendGatedDeltaNetAttention(GatedDeltaNetAttention):
+                         beta=beta_spec.squeeze(0),
+                         scale=key_spec.shape[-1] ** -0.5,
+                         actual_seq_lengths=actual_seq_lengths,
+-                        ssm_state_indices=(
+-                            spec_state_indices_tensor
+-                            if attn_metadata.spec_decode_metadata.use_native_2d_state_indices
+-                            else _flatten_recurrent_state_indices(
+-                                spec_state_indices_tensor,
+-                                query_spec.shape[1],
+-                                spec_causal_conv1d_meta.query_start_loc,
+-                            )
+-                        ),
+-                        num_accepted_tokens=spec_causal_conv1d_meta.num_accepted_tokens.to(torch.int32),
++                        ssm_state_indices=recurrent_state_indices,
++                        num_accepted_tokens=num_acc_i32,
+                         **recurrent_fusion_kwargs,
+                     ).unsqueeze(0)
+         else:
+@@ -1383,13 +1486,13 @@ class AscendGatedDeltaNetAttention(GatedDeltaNetAttention):
+         # 3. Merge core attention output
+         if has_spec_decode and core_attn_out_non_spec is not None:
+             merged_out = torch.empty(
+-                (1, num_actual_tokens, *core_attn_out_spec.shape[2:]),
++                (num_actual_tokens, *core_attn_out_spec.shape[2:]),
+                 dtype=core_attn_out_non_spec.dtype,
+                 device=core_attn_out_non_spec.device,
+             )
+-            merged_out.index_copy_(1, spec_token_indx, core_attn_out_spec)
+-            merged_out.index_copy_(1, non_spec_token_indx, core_attn_out_non_spec)
+-            recurrent_out = merged_out.squeeze(0)
++            merged_out.index_copy_(0, spec_token_indx, core_attn_out_spec.squeeze(0))
++            merged_out.index_copy_(0, non_spec_token_indx, core_attn_out_non_spec.squeeze(0))
++            recurrent_out = merged_out
+         elif has_spec_decode:
+             recurrent_out = core_attn_out_spec.squeeze(0)
+         else:
+@@ -1397,6 +1500,28 @@ class AscendGatedDeltaNetAttention(GatedDeltaNetAttention):
+         if z is None:
+             if verify_out is None or core_attn_out_spec is not verify_out:
+                 core_attn_out[:num_actual_tokens] = recurrent_out
++        elif core_attn_out_q is not None and core_attn_out_scale is not None:
++            if num_actual_tokens <= 2048:
++                q_live, s_live = torch.ops._C_ascend.gated_rmsnorm_bf16_dynamic_quant(
++                    recurrent_out,
++                    z[:num_actual_tokens],
++                    self.norm.weight,
++                    self.norm.eps,
++                )
++                core_attn_out_q[:num_actual_tokens].copy_(q_live)
++                core_attn_out_scale[:num_actual_tokens].copy_(s_live)
++            else:
++                self.norm.forward_oot(
++                    recurrent_out,
++                    z[:num_actual_tokens],
++                    out=core_attn_out[:num_actual_tokens],
++                )
++                flat_bf16 = core_attn_out[:num_actual_tokens].reshape(num_actual_tokens, -1)
++                for off in range(0, num_actual_tokens, 4096):
++                    end = min(off + 4096, num_actual_tokens)
++                    q_chunk, s_chunk = torch_npu.npu_dynamic_quant(flat_bf16[off:end], dst_type=torch.int8)
++                    core_attn_out_q[off:end].copy_(q_chunk)
++                    core_attn_out_scale[off:end].copy_(s_chunk)
+         elif norm_scatter_out is not None:
+             if norm_scatter_idx is None or norm_scatter_mask is None:
+                 raise ValueError("GDN norm-scatter output requires scatter indices and validity")
+@@ -1541,6 +1666,66 @@ direct_register_custom_op(
+     dispatch_key="PrivateUse1",
+ )
+ 
++def ascend_shared_dynamic_quant_int8(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
++    return torch_npu.npu_dynamic_quant(x, dst_type=torch.int8)
++
++
++def ascend_shared_dynamic_quant_int8_fake(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
++    return (
++        torch.empty(x.shape, dtype=torch.int8, device=x.device),
++        torch.empty(x.shape[:-1], dtype=torch.float32, device=x.device),
++    )
++
++
++direct_register_custom_op(
++    op_name="ascend_shared_dynamic_quant_int8",
++    op_func=ascend_shared_dynamic_quant_int8,
++    fake_impl=ascend_shared_dynamic_quant_int8_fake,
++    mutates_args=[],
++    dispatch_key="PrivateUse1",
++)
++
++@eager_break_during_capture
++def qwen_gdn_packed_attention_core_norm_quant_with_output(
++    mixed_qkvz: torch.Tensor,
++    mixed_ba: torch.Tensor,
++    core_attn_out_q: torch.Tensor,
++    core_attn_out_scale: torch.Tensor,
++    layer_name: str,
++    is_prefill: bool,
++) -> None:
++    layer = get_forward_context().no_compile_layers[layer_name]
++    qkv_width = (layer.key_dim * 2 + layer.value_dim) // layer.tp_size
++    mixed_qkv, z, b, a, bf16_core_attn_out = fused_gdn_prepare(
++        mixed_qkvz,
++        mixed_ba,
++        qkv_width,
++        layer.num_v_heads // layer.tp_size,
++        layer.head_v_dim,
++        core_attn_out=None,
++    )
++    layer._forward_core(
++        mixed_qkv,
++        b,
++        a,
++        bf16_core_attn_out,
++        z=z,
++        core_attn_out_q=core_attn_out_q,
++        core_attn_out_scale=core_attn_out_scale,
++    )
++
++
++def qwen_gdn_packed_attention_core_norm_quant_with_output_fake(
++    mixed_qkvz: torch.Tensor,
++    mixed_ba: torch.Tensor,
++    core_attn_out_q: torch.Tensor,
++    core_attn_out_scale: torch.Tensor,
++    layer_name: str,
++    is_prefill: bool,
++) -> None:
++    return None
++
++
+ direct_register_custom_op(
+     op_name="qwen_gdn_packed_attention_core_norm_with_output",
+     op_func=qwen_gdn_packed_attention_core_norm_with_output,
+@@ -1548,3 +1733,11 @@ direct_register_custom_op(
+     mutates_args=["core_attn_out"],
+     dispatch_key="PrivateUse1",
+ )
++
++direct_register_custom_op(
++    op_name="qwen_gdn_packed_attention_core_norm_quant_with_output",
++    op_func=qwen_gdn_packed_attention_core_norm_quant_with_output,
++    fake_impl=qwen_gdn_packed_attention_core_norm_quant_with_output_fake,
++    mutates_args=["core_attn_out_q", "core_attn_out_scale"],
++    dispatch_key="PrivateUse1",
++)
+diff --git a/vllm_ascend/models/common/ops/fused_norm_quant.py b/vllm_ascend/models/common/ops/fused_norm_quant.py
+index 7f01e3f97..6bf95d08c 100644
+--- a/vllm_ascend/models/common/ops/fused_norm_quant.py
++++ b/vllm_ascend/models/common/ops/fused_norm_quant.py
+@@ -148,7 +148,7 @@ def maybe_fused_add_norm_quant(
+         producer = _fused_add_norm_quant_producers().get(key)
+         if producer is not None:
+             if isinstance(norm, AscendGemmaRMSNorm):
+-                return producer(norm, hidden_states, residual, linear, 1.0 + norm.weight)
++                return producer(norm, hidden_states, residual, linear, norm._weight_plus_one())
+             return producer(norm, hidden_states, residual, linear, norm.weight)
+     return norm(hidden_states, residual)
+ 
+diff --git a/vllm_ascend/ops/layernorm.py b/vllm_ascend/ops/layernorm.py
+index e141be7a3..8a5c8a36e 100644
+--- a/vllm_ascend/ops/layernorm.py
++++ b/vllm_ascend/ops/layernorm.py
+@@ -113,6 +113,20 @@ class AscendRMSNorm(RMSNorm):
+ 
+ 
+ class AscendGemmaRMSNorm(GemmaRMSNorm):
++    def _weight_plus_one(self) -> torch.Tensor:
++        cached = getattr(self, "_ascend_weight_plus_one", None)
++        if cached is not None:
++            return cached
++        return 1.0 + self.weight
++
++    def prepare_weight_plus_one(self) -> None:
++        if self.weight.device.type == "npu":
++            self.register_buffer(
++                "_ascend_weight_plus_one",
++                (1.0 + self.weight.data).contiguous(),
++                persistent=False,
++            )
++
+     def forward_oot(
+         self,
+         x: torch.Tensor,
+@@ -121,7 +135,7 @@ class AscendGemmaRMSNorm(GemmaRMSNorm):
+         import torch_npu
+ 
+         if residual is not None:
+-            x, _, residual = torch_npu.npu_add_rms_norm(x, residual, 1.0 + self.weight, self.variance_epsilon)
++            x, _, residual = torch_npu.npu_add_rms_norm(x, residual, self._weight_plus_one(), self.variance_epsilon)
+             return x, residual
+ 
+         x = DeviceOperator.npu_gemma_rms_norm(x, self.weight, self.variance_epsilon)
+diff --git a/vllm_ascend/ops/linear.py b/vllm_ascend/ops/linear.py
+index 5b1d3741c..f124c65f8 100644
+--- a/vllm_ascend/ops/linear.py
++++ b/vllm_ascend/ops/linear.py
+@@ -27,6 +27,7 @@ AscendRowParallelLinear and AscendColumnParallelLinear.
+ 
+ import torch
+ import torch.nn as nn
++import torch_npu
+ from torch.nn.parameter import Parameter
+ from vllm.config import get_current_vllm_config, get_current_vllm_config_or_none
+ from vllm.distributed import divide, get_tensor_model_parallel_rank
+@@ -41,7 +42,9 @@ from vllm.model_executor.layers.linear import (  # noqa
+     RowParallelLinear,
+     UnquantizedLinearMethod,
+ )
++from vllm.model_executor.layers.fusion.quant_activation import QuantizedActivation
+ from vllm.model_executor.layers.quantization.base_config import QuantizationConfig
++from vllm.model_executor.layers.quantization.utils.quant_utils import kInt8DynamicTokenSym
+ from vllm.model_executor.utils import replace_parameter, set_weight_attrs
+ from vllm.utils.torch_utils import direct_register_custom_op
+ 
+@@ -342,6 +345,82 @@ class AscendMergedColumnParallelLinear(MergedColumnParallelLinear):
+         return super().forward(input_)
+ 
+ 
++# Eager-only context for adaptive large-prefill W8A8 SP ReduceScatter.
++# Tuple: (hcom, tp_size, device_group, use_fused_mmrs, sp_pad).
++# Never set during torch.compile / ACLGraph capture or small/decode steps.
++_ADAPTIVE_PREFILL_MMRS_CTX: tuple[str, int, object, bool, int] | None = None
++
++
++def set_adaptive_prefill_mmrs_ctx(
++    ctx: tuple[str, int, object, bool, int] | None,
++) -> tuple[str, int, object, bool, int] | None:
++    global _ADAPTIVE_PREFILL_MMRS_CTX
++    prev = _ADAPTIVE_PREFILL_MMRS_CTX
++    _ADAPTIVE_PREFILL_MMRS_CTX = ctx
++    return prev
++
++
++def row_linear_w8a8_sp_rs(
++    layer: "AscendRowParallelLinear",
++    x: torch.Tensor | QuantizedActivation,
++    hcom: str,
++    tp_size: int,
++    device_group,
++    *,
++    use_fused_mmrs: bool,
++    sp_pad: int = 0,
++) -> torch.Tensor:
++    """Bit-exact W8A8 row-parallel projection returning the SP token shard.
++
++    - For TP == 2: uses fused FRACTAL_NZ ``npu_mm_reduce_scatter_base`` (0-diff
++      bit-exact because two-rank addition has a unique order).
++    - For TP > 2 (e.g. TP == 4): uses ``npu_quant_matmul`` + ``reduce_scatter``
++      so reduction order stays 0-diff bit-exact with deterministic ``all_reduce``.
++    """
++    import torch.distributed as dist
++
++    if isinstance(x, QuantizedActivation):
++        x_q, x_s = x.data, x.scale
++        if use_fused_mmrs and sp_pad > 0:
++            x_q = torch.nn.functional.pad(x_q, (0, 0, 0, sp_pad))
++            x_s = torch.nn.functional.pad(x_s, (0, sp_pad))
++    else:
++        if use_fused_mmrs and sp_pad > 0:
++            x = torch.nn.functional.pad(x, (0, 0, 0, sp_pad))
++        x_q, x_s = torch_npu.npu_dynamic_quant(x, dst_type=torch.int8)
++
++    if use_fused_mmrs:
++        return torch_npu.npu_mm_reduce_scatter_base(
++            x_q,
++            layer.weight,
++            hcom,
++            tp_size,
++            reduce_op="sum",
++            x1_scale=x_s.unsqueeze(-1),
++            x2_scale=layer.weight_scale_fp32.unsqueeze(0),
++            comm_turn=0,
++            output_dtype=torch.bfloat16,
++            comm_mode="aiv",
++        )
++
++    y_local = torch_npu.npu_quant_matmul(
++        x_q,
++        layer.weight,
++        layer.weight_scale,
++        pertoken_scale=x_s,
++        output_dtype=torch.bfloat16,
++    )
++    if sp_pad > 0:
++        y_local = torch.nn.functional.pad(y_local, (0, 0, 0, sp_pad))
++    out_shard = torch.empty(
++        (y_local.shape[0] // tp_size, y_local.shape[1]),
++        dtype=y_local.dtype,
++        device=y_local.device,
++    )
++    dist.reduce_scatter_tensor(out_shard, y_local, group=device_group)
++    return out_shard
++
++
+ class AscendRowParallelLinear(RowParallelLinear):
+     """Linear layer with row parallelism.
+     Use the MLP tensor parallelism group in the MLP module,
+@@ -431,6 +510,54 @@ class AscendRowParallelLinear(RowParallelLinear):
+         if _is_prequantized_input(input_):
+             return apply_prequantized_row(self, input_)
+ 
++        if self.reduce_results and self.tp_size > 1 and not self.disable_tp:
++            mmrs_ctx = _ADAPTIVE_PREFILL_MMRS_CTX
++            mmrs_input_ok = (
++                isinstance(input_, QuantizedActivation)
++                and input_.quant_key == kInt8DynamicTokenSym
++                and input_.data.ndim == 2
++            ) or (isinstance(input_, torch.Tensor) and input_.ndim == 2 and input_.dtype == torch.bfloat16)
++            if (
++                mmrs_ctx is not None
++                and self.input_is_parallel
++                and self.bias is None
++                and hasattr(self, "weight_scale_fp32")
++                and self.weight.dtype == torch.int8
++                and mmrs_input_ok
++            ):
++                hcom, tp_size, device_group, use_fused_mmrs, sp_pad = mmrs_ctx
++                out_shard = row_linear_w8a8_sp_rs(
++                    self,
++                    input_,
++                    hcom,
++                    tp_size,
++                    device_group,
++                    use_fused_mmrs=use_fused_mmrs,
++                    sp_pad=sp_pad,
++                )
++                if not self.return_bias:
++                    return out_shard
++                return out_shard, None
++
++            from functools import partial
++
++            from vllm.distributed import split_tensor_along_last_dim
++            from vllm.model_executor.layers.linear import apply_flattened
++
++            if self.input_is_parallel:
++                input_parallel = input_
++            else:
++                split_input = split_tensor_along_last_dim(input_, num_partitions=self.tp_size)
++                input_parallel = split_input[self.tp_rank].contiguous()
++            bias_ = None if (self.tp_rank > 0 or self.skip_bias_add) else self.bias
++            apply = partial(self.quant_method.apply, self, bias=bias_)
++            output_parallel = apply_flattened(apply, input_parallel)
++            torch.ops.vllm.ascend_tp_all_reduce_inplace(output_parallel)
++            if not self.return_bias:
++                return output_parallel
++            output_bias = self.bias if self.skip_bias_add else None
++            return output_parallel, output_bias
++
+         return super().forward(input_)
+ 
+     def try_forward_into(self, x: torch.Tensor, out: torch.Tensor) -> bool:
+diff --git a/vllm_ascend/ops/linear_op.py b/vllm_ascend/ops/linear_op.py
+index 39c1e6b38..257badc58 100644
+--- a/vllm_ascend/ops/linear_op.py
++++ b/vllm_ascend/ops/linear_op.py
+@@ -76,7 +76,7 @@ def apply_prequantized_row(layer, activation: PrequantizedInput):
+     bias = layer.bias if layer.tp_rank == 0 and not layer.skip_bias_add else None
+     output = layer.quant_method.apply(layer, activation, bias=bias)
+     if layer.reduce_results and layer.tp_size > 1:
+-        output = tensor_model_parallel_all_reduce(output)
++        torch.ops.vllm.ascend_tp_all_reduce_inplace(output)
+     if layer.return_bias:
+         return output, layer.bias if layer.skip_bias_add else None
+     return output
+diff --git a/vllm_ascend/ops/register_custom_ops.py b/vllm_ascend/ops/register_custom_ops.py
+index aef878d32..195322832 100644
+--- a/vllm_ascend/ops/register_custom_ops.py
++++ b/vllm_ascend/ops/register_custom_ops.py
+@@ -307,6 +307,14 @@ direct_register_custom_op(
+     dispatch_key="PrivateUse1",
+ )
+ 
++direct_register_custom_op(
++    op_name="ascend_tp_all_reduce_inplace",
++    op_func=_tensor_model_parallel_all_reduce_inplace,
++    fake_impl=lambda tensor: None,
++    mutates_args=["tensor"],
++    dispatch_key="PrivateUse1",
++)
++
+ direct_register_custom_op(
+     op_name="maybe_all_reduce_shared_expert",
+     op_func=_maybe_all_reduce_shared_expert_impl,
+diff --git a/vllm_ascend/ops/triton/qfa_kv_scatter.py b/vllm_ascend/ops/triton/qfa_kv_scatter.py
+index 028e7dccb..2599c2d51 100644
+--- a/vllm_ascend/ops/triton/qfa_kv_scatter.py
++++ b/vllm_ascend/ops/triton/qfa_kv_scatter.py
+@@ -160,6 +160,130 @@ def scatter_kv_payload(
+     )
+ 
+ 
++@triton.jit(do_not_specialize=["num_tokens"])
++def _scatter_kv_and_descale_kernel(
++    k_source_ptr,
++    v_source_ptr,
++    kd_source_ptr,
++    k_cache_ptr,
++    v_cache_ptr,
++    kd_cache_ptr,
++    block_ids_ptr,
++    pos_ids_ptr,
++    num_tokens,
++    num_heads: tl.constexpr,
++    num_frags: tl.constexpr,
++    kv_block_stride: tl.constexpr,
++    kv_head_stride: tl.constexpr,
++    kv_frag_stride: tl.constexpr,
++    kv_pos_stride: tl.constexpr,
++    kd_block_stride: tl.constexpr,
++    kd_head_stride: tl.constexpr,
++    kd_pos_stride: tl.constexpr,
++    block_index_stride: tl.constexpr,
++    pos_index_stride: tl.constexpr,
++):
++    """Fused 3-in-1 PA_NZ scatter for K payload, V payload, and FP32 K descale.
++
++    Pure memory scatter (zero arithmetic): mathematically bit-exact with
++    calling scatter_kv_payload(K) + scatter_kv_payload(V) + scatter_k_descale(K_ds),
++    while cutting Triton launches by 3x and reusing (block, pos) index loads.
++    """
++    pid = tl.program_id(0)
++    stride = tl.num_programs(0)
++    total = num_tokens * num_heads
++    frag_offs = tl.arange(0, num_frags)
++    lane_offs = tl.arange(0, _LANE_BYTES)
++    frag_byte_offs = frag_offs[:, None] * _LANE_BYTES + lane_offs[None, :]
++    dst_frag_offs = frag_offs[:, None].to(tl.int64) * kv_frag_stride + lane_offs[None, :]
++
++    for work in range(pid, total, stride):
++        token = work // num_heads
++        head = work % num_heads
++        block = tl.load(block_ids_ptr + token * block_index_stride).to(tl.int64)
++        pos = tl.load(pos_ids_ptr + token * pos_index_stride).to(tl.int64)
++
++        src_base = (token * num_heads + head) * (num_frags * _LANE_BYTES)
++        k_val = tl.load(k_source_ptr + src_base + frag_byte_offs)
++        v_val = tl.load(v_source_ptr + src_base + frag_byte_offs)
++
++        dst_base = (
++            block * kv_block_stride
++            + head.to(tl.int64) * kv_head_stride
++            + pos * kv_pos_stride
++        )
++        tl.store(k_cache_ptr + dst_base + dst_frag_offs, k_val)
++        tl.store(v_cache_ptr + dst_base + dst_frag_offs, v_val)
++
++        kd_val = tl.load(kd_source_ptr + token * num_heads + head)
++        kd_dst = block * kd_block_stride + head.to(tl.int64) * kd_head_stride + pos * kd_pos_stride
++        tl.store(kd_cache_ptr + kd_dst, kd_val)
++
++
++def scatter_kv_and_descale(
++    k_payload: torch.Tensor,
++    v_payload: torch.Tensor,
++    k_descale_tok: torch.Tensor,
++    k_cache: torch.Tensor,
++    k_descale_cache: torch.Tensor,
++    v_cache: torch.Tensor,
++    slot_index: tuple[torch.Tensor, torch.Tensor],
++) -> None:
++    """Fused 3-in-1 bit-exact scatter of INT8 K, INT8 V, and FP32 K descale."""
++    block_ids, pos_ids = slot_index
++    num_tokens = block_ids.numel()
++    if num_tokens == 0:
++        return
++    num_heads, num_frags = k_cache.shape[1], k_cache.shape[2]
++    if not (_is_pow2(num_heads) and _is_pow2(num_frags)):
++        raise ValueError(
++            "scatter_kv_and_descale requires power-of-two head and fragment counts "
++            f"(got heads={num_heads}, frags={num_frags})."
++        )
++    if (
++        k_cache.shape != v_cache.shape
++        or k_cache.stride() != v_cache.stride()
++        or k_cache.shape[-1] != 32
++        or k_cache.stride(-1) != 1
++    ):
++        scatter_kv_payload(k_payload, k_cache, slot_index)
++        scatter_kv_payload(v_payload, v_cache, slot_index)
++        scatter_k_descale(k_descale_tok, k_descale_cache, slot_index)
++        return
++    k_src = k_payload.contiguous().view(torch.int8).view(-1)
++    v_src = v_payload.contiguous().view(torch.int8).view(-1)
++    kd_src = k_descale_tok.contiguous().view(-1)
++    expected_kv = num_tokens * num_heads * num_frags * 32
++    expected_kd = num_tokens * num_heads
++    if k_src.numel() != expected_kv or v_src.numel() != expected_kv or kd_src.numel() != expected_kd:
++        raise ValueError(
++            f"KV/descale element count mismatch: k={k_src.numel()}, v={v_src.numel()}, kd={kd_src.numel()}."
++        )
++    _scatter_kv_and_descale_kernel[(min(num_tokens * num_heads, _MAX_GRID_0),)](
++        k_src,
++        v_src,
++        kd_src,
++        k_cache,
++        v_cache,
++        k_descale_cache,
++        block_ids,
++        pos_ids,
++        num_tokens,
++        num_heads,
++        num_frags,
++        k_cache.stride(0),
++        k_cache.stride(1),
++        k_cache.stride(2),
++        k_cache.stride(3),
++        k_descale_cache.stride(0),
++        k_descale_cache.stride(1),
++        k_descale_cache.stride(2),
++        block_ids.stride(0),
++        pos_ids.stride(0),
++        num_warps=4,
++    )
++
++
+ def scatter_k_descale(
+     k_descale_tok: torch.Tensor,
+     cache: torch.Tensor,
+diff --git a/vllm_ascend/ops/vocab_parallel_embedding.py b/vllm_ascend/ops/vocab_parallel_embedding.py
+index 5158396d9..898ab04d3 100644
+--- a/vllm_ascend/ops/vocab_parallel_embedding.py
++++ b/vllm_ascend/ops/vocab_parallel_embedding.py
+@@ -25,7 +25,9 @@ import torch
+ import torch.distributed as dist
+ from torch import nn
+ from torch.nn.parameter import Parameter
++from vllm import envs
+ from vllm.config import get_current_vllm_config
++from vllm.logger import logger
+ from vllm.distributed import divide
+ from vllm.distributed.parallel_state import get_pcp_group, get_tp_group
+ from vllm.forward_context import is_forward_context_available
+@@ -45,15 +47,19 @@ from vllm.model_executor.layers.vocab_parallel_embedding import (
+ )
+ from vllm.model_executor.utils import set_weight_attrs
+ 
++from vllm_ascend.ascend_config import get_ascend_config
++from vllm_ascend.device.hardware_profile import HardwareCapability, get_current_hardware_profile
+ from vllm_ascend.distributed.parallel_state import (
+     GroupCoordinator,
+     get_embed_tp_group,
+     get_lmhead_tp_group,
+ )
+ from vllm_ascend.utils import (
++    ACL_FORMAT_FRACTAL_NZ,
+     embedding_tp_enable,
+     enable_pcp_embedding_lmhead_weight_sharding,
+     get_potential_max_tokens,
++    is_internal_npu_format,
+     lmhead_tp_enable,
+     lmhead_tp_pad_rows,
+ )
+@@ -458,6 +464,9 @@ class AscendVocabParallelEmbedding(VocabParallelEmbedding):
+         # Standard vocabulary parallelism keeps identical token rows on every
+         # rank. Sum the vocabulary-shard contributions without scattering the
+         # token dimension; the first decoder layer expects the complete sequence.
++        if reduce_group is get_tp_group():
++            torch.ops.vllm.ascend_tp_all_reduce_inplace(output_parallel)
++            return output_parallel
+         return torch.ops.vllm.all_reduce(output_parallel, reduce_group.unique_name)
+ 
+ 
+@@ -632,6 +641,78 @@ def project_fp32_lm_head(
+     return logits.reshape(*hidden_states.shape[:-1], -1)
+ 
+ 
++def _maybe_apply_nz_lm_head(
++    lm_head: ParallelLMHead,
++    hidden_states: torch.Tensor,
++    head_dtype: torch.dtype | None,
++) -> torch.Tensor | None:
++    """Project BF16/FP16 unquantized LM head using a cached FRACTAL_NZ transposed weight.
++
++    Safe across A2/A3 (allow_internal_format=True, weight_nz_mode!=0) while
++    transparently falling back on ACLNN-only devices (A5), batch-invariant mode,
++    small heads, quantized heads, or uninitialized capture streams.
++    """
++    if (
++        envs.VLLM_BATCH_INVARIANT
++        or hidden_states.device.type != "npu"
++        or hidden_states.ndim != 2
++        or hidden_states.numel() == 0
++        or hidden_states.dtype not in (torch.bfloat16, torch.float16)
++        or (head_dtype is not None and head_dtype != hidden_states.dtype)
++        or not isinstance(lm_head.quant_method, (UnquantizedEmbeddingMethod, UnquantizedLinearMethod))
++    ):
++        return None
++
++    if not get_current_hardware_profile().supports(HardwareCapability.QFA_INT8_PAGED_ATTENTION):
++        return None
++    if get_ascend_config().weight_nz_mode == 0:
++        return None
++
++    weight = lm_head.weight
++    if (
++        weight.ndim != 2
++        or weight.dtype != hidden_states.dtype
++        or weight.device != hidden_states.device
++        or not weight.is_contiguous()
++        or weight.shape[0] < 16384
++        or weight.shape[0] % 16 != 0
++        or weight.shape[1] % 16 != 0
++        or is_internal_npu_format(weight)
++    ):
++        return None
++
++    cache = getattr(lm_head, "_ascend_lmhead_nz_cache", None)
++    w_key = (weight._version, weight.data_ptr(), weight.shape)
++    if cache is not None and cache[0] == w_key:
++        weight_nz = cache[1]
++    else:
++        if hasattr(torch.npu, "is_current_stream_capturing") and torch.npu.is_current_stream_capturing():
++            return None
++        import torch_npu
++
++        prev_allow = getattr(torch_npu.npu.config, "allow_internal_format", False)
++        try:
++            torch_npu.npu.config.allow_internal_format = True
++            # Keep [N, K] layout (non-transposed) in FRACTAL_NZ and execute via
++            # F.linear so CANN selects the identical bit-exact K-tiling schedule
++            # as stock ND F.linear across all M (including M=1, M=5) while
++            # delivering full FRACTAL_NZ memory-bandwidth speedup.
++            weight_nz = torch_npu.npu_format_cast(weight, ACL_FORMAT_FRACTAL_NZ)
++        finally:
++            torch_npu.npu.config.allow_internal_format = prev_allow
++        if not is_internal_npu_format(weight_nz):
++            return None
++        lm_head._ascend_lmhead_nz_cache = (w_key, weight_nz)
++        logger.info_once(
++            "AscendLogitsProcessor cached FRACTAL_NZ LM head weight (shape=%s, dtype=%s, fmt=%s).",
++            tuple(weight.shape),
++            weight.dtype,
++            torch_npu.get_npu_format(weight_nz),
++        )
++
++    return torch.nn.functional.linear(hidden_states, weight_nz)
++
++
+ class AscendLogitsProcessor(LogitsProcessor):
+     """
+     Register LogitsProcessor as a custom op for Ascend.
+@@ -658,6 +739,10 @@ class AscendLogitsProcessor(LogitsProcessor):
+             logits = projection_hook(lm_head, hidden_states, self.head_dtype)
+             if logits is not None:
+                 return logits
++        if embedding_bias is None:
++            nz_logits = _maybe_apply_nz_lm_head(lm_head, hidden_states, self.head_dtype)
++            if nz_logits is not None:
++                return nz_logits
+         return super()._apply_head(lm_head, hidden_states, embedding_bias)
+ 
+     def _get_logits(
+diff --git a/vllm_ascend/patch/worker/patch_qwen3_5.py b/vllm_ascend/patch/worker/patch_qwen3_5.py
+index f47c6d9d1..d331fff69 100644
+--- a/vllm_ascend/patch/worker/patch_qwen3_5.py
++++ b/vllm_ascend/patch/worker/patch_qwen3_5.py
+@@ -19,14 +19,27 @@
+ 
+ import os
+ from functools import wraps
++from itertools import islice
+ 
+ import torch
++import torch.distributed as dist
++import torch_npu
++from vllm import envs
+ from vllm.config import VllmConfig
+ from vllm.distributed import tensor_model_parallel_all_gather
+-from vllm.distributed.parallel_state import get_pp_group
++from vllm.distributed.parallel_state import get_pcp_group, get_pp_group, get_tp_group
++from vllm.forward_context import get_forward_context, is_forward_context_available
++from vllm.logger import logger
+ from vllm.model_executor.layers.fusion.quant_activation import QuantizedActivation
+ from vllm.model_executor.layers.mamba.gdn.qwen_gdn_linear_attn import QwenGatedDeltaNetAttention as _GDNBaseCls
+-from vllm.model_executor.models.qwen3_5 import Qwen3_5DecoderLayer, Qwen3_5ForCausalLM, Qwen3_5MoeForCausalLM
++from vllm.model_executor.layers.quantization.utils.quant_utils import kInt8DynamicTokenSym
++from vllm.model_executor.models.qwen3_5 import (
++    Qwen3_5DecoderLayer,
++    Qwen3_5ForCausalLM,
++    Qwen3_5ForCausalLMBase,
++    Qwen3_5ForConditionalGeneration,
++    Qwen3_5MoeForCausalLM,
++)
+ from vllm.model_executor.models.qwen3_next import Qwen3NextAttention, Qwen3NextSparseMoeBlock
+ 
+ try:
+@@ -37,10 +50,16 @@ except ImportError:
+     IntermediateTensors = None
+ from vllm.model_executor.models.qwen3_next import Qwen3NextForCausalLM
+ 
++from vllm.utils.torch_utils import direct_register_custom_op
+ from vllm_ascend.attention.gdn import AscendGatedDeltaNetAttention, initialize_packed_conv_weight
+ from vllm_ascend.device.hardware_profile import HardwareCapability, get_current_hardware_profile
+-from vllm_ascend.models.common.ops.fused_norm_quant import maybe_fused_add_norm_quant
++from vllm_ascend.models.common.ops.fused_norm_quant import (
++    get_ascend_input_quant_key,
++    maybe_fused_add_norm_quant,
++)
+ from vllm_ascend.models.common.ops.sequence_parallel import sp_all_gather, sp_reduce_scatter
++from vllm_ascend.ops.layernorm import AscendGemmaRMSNorm
++from vllm_ascend.ops.linear import row_linear_w8a8_sp_rs, set_adaptive_prefill_mmrs_ctx
+ from vllm_ascend.models.qwen_gdn_recoverssm import (
+     _uses_gdn_recoverssm,
+     gdn_mamba_state_dtype_from_config,
+@@ -141,26 +160,55 @@ class AscendQwen3NextAttention(Qwen3NextAttention):
+             # MRV2 MTP uses 1D text positions; the fused kernel reads three planes.
+             if positions.ndim == 1:
+                 positions = positions.unsqueeze(0).expand(3, -1)
+-            cos_sin = self.rotary_emb.cos_sin_cache[positions]
+-            if cos_sin.device != qkv.device:
+-                cos_sin = cos_sin.to(qkv.device)
+-            if cos_sin.dtype != qkv.dtype:
+-                cos_sin = cos_sin.to(qkv.dtype)
+-
+-            q, k, v, gate = torch.ops.vllm.triton_split_qkv_rmsnorm_mrope(
+-                qkv=qkv,
+-                q_weight=1.0 + self.q_norm.weight,
+-                k_weight=1.0 + self.k_norm.weight,
+-                cos_sin=cos_sin,
+-                num_q_heads=self.num_heads,
+-                num_kv_heads=self.num_kv_heads,
+-                head_size=self.head_dim,
+-                eps=self.config.rms_norm_eps,
+-                mrope_section=self.rotary_emb.mrope_section,
+-                is_interleaved=self.rotary_emb.mrope_interleaved,
+-                rope_dim=self.rotary_emb.rotary_dim,
+-                has_gate=self.attn_output_gate,
+-            )
++            cos_sin_cache = getattr(self.rotary_emb, "_ascend_cos_sin_bf16", self.rotary_emb.cos_sin_cache)
++            if (
++                qkv.dtype == torch.bfloat16
++                and cos_sin_cache.ndim == 2
++                and cos_sin_cache.shape[0] > 0
++                and cos_sin_cache.shape[1] == self.rotary_emb.rotary_dim
++                and cos_sin_cache.stride(1) == 1
++                and cos_sin_cache.dtype == qkv.dtype
++                and cos_sin_cache.device == qkv.device
++                and positions.device == qkv.device
++                and positions.dtype in (torch.int32, torch.int64)
++            ):
++                q, k, v, gate = torch.ops.vllm.triton_split_qkv_rmsnorm_mrope(
++                    qkv=qkv,
++                    q_weight=self.q_norm.weight,
++                    k_weight=self.k_norm.weight,
++                    cos_sin=cos_sin_cache,
++                    num_q_heads=self.num_heads,
++                    num_kv_heads=self.num_kv_heads,
++                    head_size=self.head_dim,
++                    eps=self.config.rms_norm_eps,
++                    mrope_section=self.rotary_emb.mrope_section,
++                    is_interleaved=self.rotary_emb.mrope_interleaved,
++                    rope_dim=self.rotary_emb.rotary_dim,
++                    has_gate=self.attn_output_gate,
++                    positions=positions,
++                    weight_offset=1.0,
++                )
++            else:
++                cos_sin = self.rotary_emb.cos_sin_cache[positions]
++                if cos_sin.device != qkv.device:
++                    cos_sin = cos_sin.to(qkv.device)
++                if cos_sin.dtype != qkv.dtype:
++                    cos_sin = cos_sin.to(qkv.dtype)
++
++                q, k, v, gate = torch.ops.vllm.triton_split_qkv_rmsnorm_mrope(
++                    qkv=qkv,
++                    q_weight=1.0 + self.q_norm.weight,
++                    k_weight=1.0 + self.k_norm.weight,
++                    cos_sin=cos_sin,
++                    num_q_heads=self.num_heads,
++                    num_kv_heads=self.num_kv_heads,
++                    head_size=self.head_dim,
++                    eps=self.config.rms_norm_eps,
++                    mrope_section=self.rotary_emb.mrope_section,
++                    is_interleaved=self.rotary_emb.mrope_interleaved,
++                    rope_dim=self.rotary_emb.rotary_dim,
++                    has_gate=self.attn_output_gate,
++                )
+         else:
+             if self.attn_output_gate:
+                 q_gate, k, v = qkv.split([self.q_size * 2, self.kv_size, self.kv_size], dim=-1)
+@@ -204,6 +252,142 @@ def _sequence_parallel_dense_mlp_forward(mlp: torch.nn.Module, hidden_states: to
+     return sp_reduce_scatter(hidden_states)
+ 
+ 
++def _ascend_swiglu_bf16_dynamic_quant(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
++    return torch.ops._C_ascend.swiglu_bf16_dynamic_quant(x)
++
++
++def _ascend_swiglu_bf16_dynamic_quant_fake(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
++    return (
++        torch.empty((x.shape[0], x.shape[1] // 2), dtype=torch.int8, device=x.device),
++        torch.empty((x.shape[0],), dtype=torch.float32, device=x.device),
++    )
++
++
++def _ascend_add_rms_norm_bf16_dynamic_quant(
++    x1: torch.Tensor,
++    x2: torch.Tensor,
++    gamma: torch.Tensor,
++    eps: float,
++) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
++    return torch.ops._C_ascend.add_rms_norm_bf16_dynamic_quant(x1, x2, gamma, eps)
++
++
++def _ascend_add_rms_norm_bf16_dynamic_quant_fake(
++    x1: torch.Tensor,
++    x2: torch.Tensor,
++    gamma: torch.Tensor,
++    eps: float,
++) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
++    return (
++        torch.empty(x1.shape, dtype=torch.int8, device=x1.device),
++        torch.empty((x1.shape[0],), dtype=torch.float32, device=x1.device),
++        torch.empty_like(x1),
++    )
++
++
++direct_register_custom_op(
++    op_name="ascend_swiglu_bf16_dynamic_quant",
++    op_func=_ascend_swiglu_bf16_dynamic_quant,
++    fake_impl=_ascend_swiglu_bf16_dynamic_quant_fake,
++    mutates_args=[],
++    dispatch_key="PrivateUse1",
++)
++
++direct_register_custom_op(
++    op_name="ascend_add_rms_norm_bf16_dynamic_quant",
++    op_func=_ascend_add_rms_norm_bf16_dynamic_quant,
++    fake_impl=_ascend_add_rms_norm_bf16_dynamic_quant_fake,
++    mutates_args=[],
++    dispatch_key="PrivateUse1",
++)
++
++
++def _supports_a3_0ulp_custom_op(op_name: str) -> bool:
++    return (
++        not envs.VLLM_BATCH_INVARIANT
++        and get_current_hardware_profile().supports(HardwareCapability.QFA_INT8_PAGED_ATTENTION)
++        and hasattr(torch.ops._C_ascend, op_name)
++    )
++
++
++def _can_use_gdn_add_rms_norm_dynamic_quant(
++    layer: Qwen3_5DecoderLayer,
++    hidden_states: torch.Tensor,
++    residual: torch.Tensor,
++) -> bool:
++    if (
++        not _supports_a3_0ulp_custom_op("add_rms_norm_bf16_dynamic_quant")
++        or hidden_states.ndim != 2
++        or residual.ndim != 2
++        or hidden_states.dtype != torch.bfloat16
++        or residual.dtype != torch.bfloat16
++        or hidden_states.shape[1] != residual.shape[1]
++        or hidden_states.shape[1] % 64 != 0
++        or hidden_states.shape[1] > 8192
++    ):
++        return False
++    in_proj_qkvz = getattr(layer.linear_attn, "in_proj_qkvz", None)
++    in_proj_ba = getattr(layer.linear_attn, "in_proj_ba", None)
++    return (
++        in_proj_qkvz is not None
++        and in_proj_ba is not None
++        and getattr(in_proj_qkvz, "custom_op", None) is None
++        and getattr(in_proj_ba, "custom_op", None) is None
++        and get_ascend_input_quant_key(in_proj_qkvz) == kInt8DynamicTokenSym
++        and get_ascend_input_quant_key(in_proj_ba) == kInt8DynamicTokenSym
++    )
++
++
++def _run_gdn_add_rms_norm_dynamic_quant(
++    norm: torch.nn.Module,
++    hidden_states: torch.Tensor,
++    residual: torch.Tensor,
++) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
++    weight = norm._weight_plus_one() if isinstance(norm, AscendGemmaRMSNorm) else norm.weight
++    return torch.ops.vllm.ascend_add_rms_norm_bf16_dynamic_quant(
++        hidden_states,
++        residual,
++        weight,
++        norm.variance_epsilon,
++    )
++
++
++def _can_use_swiglu_dynamic_quant(down_proj: torch.nn.Module, gate_up: torch.Tensor) -> bool:
++    return (
++        _supports_a3_0ulp_custom_op("swiglu_bf16_dynamic_quant")
++        and gate_up.ndim == 2
++        and gate_up.dtype == torch.bfloat16
++        and gate_up.shape[1] % 128 == 0
++        and gate_up.shape[1] <= 32768
++        and getattr(down_proj, "custom_op", None) is None
++        and getattr(down_proj, "input_is_parallel", False)
++        and get_ascend_input_quant_key(down_proj) == kInt8DynamicTokenSym
++    )
++
++
++def _dense_mlp_forward_maybe_fused_swiglu_quant(
++    mlp: torch.nn.Module,
++    hidden_states: torch.Tensor | QuantizedActivation,
++) -> torch.Tensor:
++    gate_up, _ = mlp.gate_up_proj(hidden_states)
++    if _can_use_swiglu_dynamic_quant(mlp.down_proj, gate_up):
++        q_act, s_act = torch.ops.vllm.ascend_swiglu_bf16_dynamic_quant(gate_up)
++        orig_shape = (gate_up.shape[0], gate_up.shape[1] // 2)
++        del gate_up
++        act: torch.Tensor | QuantizedActivation = QuantizedActivation(
++            data=q_act,
++            scale=s_act,
++            orig_dtype=torch.bfloat16,
++            orig_shape=orig_shape,
++            quant_key=kInt8DynamicTokenSym,
++        )
++    else:
++        act = mlp.act_fn(gate_up)
++        del gate_up
++    out, _ = mlp.down_proj(act)
++    return out
++
++
+ class AscendQwen3_5DecoderLayer(Qwen3_5DecoderLayer):
+     """Sequence-parallel decoder layer for the Qwen3.5 family.
+ 
+@@ -235,8 +419,22 @@ class AscendQwen3_5DecoderLayer(Qwen3_5DecoderLayer):
+             residual = hidden_states
+             hidden_states = self.input_layernorm(hidden_states)
+         else:
+-            if use_sp or is_gdn:
++            if use_sp:
+                 hidden_states, residual = self.input_layernorm(hidden_states, residual)
++            elif is_gdn:
++                if _can_use_gdn_add_rms_norm_dynamic_quant(self, hidden_states, residual):
++                    q_data, q_scale, residual = _run_gdn_add_rms_norm_dynamic_quant(
++                        self.input_layernorm, hidden_states, residual
++                    )
++                    hidden_states = QuantizedActivation(
++                        data=q_data,
++                        scale=q_scale,
++                        orig_dtype=torch.bfloat16,
++                        orig_shape=residual.shape,
++                        quant_key=kInt8DynamicTokenSym,
++                    )
++                else:
++                    hidden_states, residual = self.input_layernorm(hidden_states, residual)
+             else:
+                 hidden_states, residual = maybe_fused_add_norm_quant(
+                     hidden_states,
+@@ -289,8 +487,10 @@ class AscendQwen3_5DecoderLayer(Qwen3_5DecoderLayer):
+                 # every rank; restore the padded full sequence for the MLP,
+                 # then reduce its TP partial output back to the local shard.
+                 hidden_states = _sequence_parallel_dense_mlp_forward(self.mlp, hidden_states)
+-        else:
++        elif isinstance(self.mlp, Qwen3NextSparseMoeBlock):
+             hidden_states = self.mlp(hidden_states)
++        else:
++            hidden_states = _dense_mlp_forward_maybe_fused_swiglu_quant(self.mlp, hidden_states)
+ 
+         if self.layer_scale:
+             if len(hidden_states.shape) == 2:
+@@ -307,6 +507,20 @@ class AscendQwen3_5DecoderLayer(Qwen3_5DecoderLayer):
+ _QWEN3_5_LAYER_ORIGINAL_INIT = Qwen3_5DecoderLayer.__init__
+ 
+ 
++def _prepare_qwen3_5_layer_runtime_caches(layer: Qwen3_5DecoderLayer) -> None:
++    """Pre-compute GemmaRMSNorm (1 + w) and BF16 rotary cache after weights load."""
++    for norm_attr in ("input_layernorm", "post_attention_layernorm"):
++        norm = getattr(layer, norm_attr, None)
++        if isinstance(norm, AscendGemmaRMSNorm):
++            norm.prepare_weight_plus_one()
++    self_attn = getattr(layer, "self_attn", None)
++    rotary_emb = getattr(self_attn, "rotary_emb", None)
++    if rotary_emb is not None and hasattr(rotary_emb, "cos_sin_cache"):
++        cs = rotary_emb.cos_sin_cache
++        if cs.device.type == "npu" and cs.ndim == 2 and cs.dtype != torch.bfloat16:
++            rotary_emb.register_buffer("_ascend_cos_sin_bf16", cs.to(torch.bfloat16).contiguous(), persistent=False)
++
++
+ def _qwen3_5_decoder_layer_init_with_dense_sp(
+     self,
+     vllm_config: VllmConfig,
+@@ -314,6 +528,23 @@ def _qwen3_5_decoder_layer_init_with_dense_sp(
+     prefix: str = "",
+ ) -> None:
+     _QWEN3_5_LAYER_ORIGINAL_INIT(self, vllm_config, layer_type, prefix=prefix)
++    # Hook post-load weight processing on the MLP gate_up_proj (or attention proj)
++    # to pre-cache GemmaRMSNorm (1 + w) and BF16 rotary cache before Dynamo/graph capture.
++    hook_target = getattr(getattr(self, "mlp", None), "gate_up_proj", None)
++    quant_method = getattr(hook_target, "quant_method", None)
++    orig_process = getattr(quant_method, "process_weights_after_loading", None)
++    if orig_process is not None and not getattr(orig_process, "_ascend_qwen35_cache_wrapped", False):
++        layer_ref = self
++
++        @wraps(orig_process)
++        def _process_and_cache(*args, **kwargs):
++            res = orig_process(*args, **kwargs)
++            _prepare_qwen3_5_layer_runtime_caches(layer_ref)
++            return res
++
++        _process_and_cache._ascend_qwen35_cache_wrapped = True
++        quant_method.process_weights_after_loading = _process_and_cache
++
+     if not enable_dense_sp(vllm_config) or self.use_attn_reduce_scatter_for_moe:
+         return
+     # Dense FlashComm SP reuses the upstream SP-MoE layer contract: the flag
+@@ -409,6 +640,283 @@ def _patch_gdn_model_state_classmethods(target):
+     target._gdn_recoverssm_state_patched = True
+ 
+ 
++_ADAPTIVE_PREFILL_SP_MIN_TOKENS = 4096
++_ADAPTIVE_PREFILL_SP_TP_SIZES = (2, 4, 8)
++
++
++def _has_prefill_forward_context() -> bool:
++    if not is_forward_context_available():
++        return False
++    attn_meta = get_forward_context().attn_metadata
++    if attn_meta is None:
++        return False
++    metas = attn_meta.values() if isinstance(attn_meta, dict) else (attn_meta,)
++    saw_meta = False
++    for meta in metas:
++        if meta is None:
++            continue
++        if hasattr(meta, "num_prefills"):
++            saw_meta = True
++            if meta.num_prefills <= 0:
++                return False
++    return saw_meta
++
++
++def _model_supports_adaptive_prefill_sp(model) -> bool:
++    cached = getattr(model, "_ascend_adaptive_prefill_sp_ok", None)
++    if cached is not None:
++        return cached
++    ok = True
++    if (
++        getattr(getattr(model, "config", None), "model_type", None) not in DENSE_SP_MODEL_TYPES
++        or getattr(model, "use_sequence_parallel", False)
++        or not get_current_hardware_profile().supports(HardwareCapability.QFA_INT8_PAGED_ATTENTION)
++        or not callable(getattr(torch_npu, "npu_mm_reduce_scatter_base", None))
++        or get_pp_group().world_size != 1
++        or get_pcp_group().world_size != 1
++        or get_tp_group().world_size not in _ADAPTIVE_PREFILL_SP_TP_SIZES
++    ):
++        ok = False
++    else:
++        for layer in islice(model.layers, model.start_layer, model.end_layer):
++            if (
++                not isinstance(layer, Qwen3_5DecoderLayer)
++                or getattr(layer, "layer_scale", False)
++                or isinstance(layer.mlp, Qwen3NextSparseMoeBlock)
++            ):
++                ok = False
++                break
++            attn_out_proj = (
++                layer.linear_attn.out_proj if layer.layer_type == "linear_attention" else layer.self_attn.o_proj
++            )
++            for proj in (attn_out_proj, layer.mlp.down_proj):
++                if (
++                    getattr(proj, "custom_op", None) is not None
++                    or getattr(proj, "bias", None) is not None
++                    or not getattr(proj, "reduce_results", False)
++                    or not getattr(proj, "input_is_parallel", False)
++                    or not hasattr(proj, "weight_scale_fp32")
++                    or getattr(getattr(proj, "weight", None), "dtype", None) != torch.int8
++                ):
++                    ok = False
++                    break
++            if not ok:
++                break
++    model._ascend_adaptive_prefill_sp_ok = ok
++    return ok
++
++
++def _all_gather_int8_activation(
++    q_local: torch.Tensor,
++    s_local: torch.Tensor,
++    padded_tokens: int,
++    full_num_tokens: int,
++    device_group,
++) -> QuantizedActivation:
++    q_full = torch.empty((padded_tokens, q_local.shape[1]), dtype=torch.int8, device=q_local.device)
++    s_full = torch.empty((padded_tokens,), dtype=torch.float32, device=s_local.device)
++    dist.all_gather_into_tensor(q_full, q_local.contiguous(), group=device_group)
++    dist.all_gather_into_tensor(s_full, s_local.contiguous(), group=device_group)
++    if padded_tokens != full_num_tokens:
++        q_full = q_full[:full_num_tokens]
++        s_full = s_full[:full_num_tokens]
++    return QuantizedActivation(
++        data=q_full,
++        scale=s_full,
++        orig_dtype=torch.bfloat16,
++        orig_shape=(full_num_tokens, q_local.shape[1]),
++        quant_key=kInt8DynamicTokenSym,
++    )
++
++
++def _run_qwen3_5_model_maybe_adaptive_sp(
++    model,
++    input_ids: torch.Tensor | None,
++    positions: torch.Tensor,
++    intermediate_tensors: IntermediateTensors | None = None,
++    inputs_embeds: torch.Tensor | None = None,
++):
++    if (
++        intermediate_tensors is not None
++        or getattr(model, "aux_hidden_state_layers", ())
++        or envs.VLLM_BATCH_INVARIANT
++        or torch.compiler.is_compiling()
++        or not _model_supports_adaptive_prefill_sp(model)
++    ):
++        return model(
++            input_ids=input_ids,
++            positions=positions,
++            intermediate_tensors=intermediate_tensors,
++            inputs_embeds=inputs_embeds,
++        )
++
++    tp_group = get_tp_group()
++    tp_size = tp_group.world_size
++    full_num_tokens = positions.shape[-1]
++    if (
++        full_num_tokens < _ADAPTIVE_PREFILL_SP_MIN_TOKENS
++        or full_num_tokens > 16384
++        or torch.npu.is_current_stream_capturing()
++        or not _has_prefill_forward_context()
++    ):
++        return model(
++            input_ids=input_ids,
++            positions=positions,
++            intermediate_tensors=intermediate_tensors,
++            inputs_embeds=inputs_embeds,
++        )
++
++    hidden_states = inputs_embeds if inputs_embeds is not None else model.embed_input_ids(input_ids)
++    if (
++        hidden_states.ndim != 2
++        or hidden_states.dtype != torch.bfloat16
++        or hidden_states.shape[0] != full_num_tokens
++    ):
++        return model(
++            input_ids=input_ids,
++            positions=positions,
++            intermediate_tensors=intermediate_tensors,
++            inputs_embeds=hidden_states,
++        )
++
++    # Always use QBM + reduce_scatter_tensor (use_fused_mmrs=False):
++    # npu_mm_reduce_scatter_base triggers 10-20s per-shape CANN JIT/workspace
++    # stalls on dynamic mixed-step token counts (e.g. T=32389/32592 on TP=2),
++    # whereas QBM + reduce_scatter_tensor is 0-diff bit-exact with zero stalls.
++    use_fused_mmrs = False
++    logger.info_once(
++        "Adaptive large-prefill SP + INT8 AllGather active (tp=%d, T=%d, fused_mmrs=%s)",
++        tp_size,
++        full_num_tokens,
++        use_fused_mmrs,
++    )
++    tp_rank = tp_group.rank_in_group
++    device_group = tp_group.device_group
++    hcom = getattr(model, "_ascend_tp_hcom", None)
++    if hcom is None:
++        hcom = device_group._get_backend(torch.device("npu")).get_hccl_comm_name(tp_rank)
++        model._ascend_tp_hcom = hcom
++
++    sp_pad = (-full_num_tokens) % tp_size
++    padded_tokens = full_num_tokens + sp_pad
++    if sp_pad > 0:
++        hidden_states = torch.nn.functional.pad(hidden_states, (0, 0, 0, sp_pad))
++    chunk = padded_tokens // tp_size
++    hidden_states = hidden_states[tp_rank * chunk : (tp_rank + 1) * chunk].contiguous()
++    residual: torch.Tensor | None = None
++
++    for layer in islice(model.layers, model.start_layer, model.end_layer):
++        is_gdn = layer.layer_type == "linear_attention"
++        if residual is None:
++            residual = hidden_states
++            h_local = layer.input_layernorm(hidden_states)
++            q_local, s_local = torch_npu.npu_dynamic_quant(h_local, dst_type=torch.int8)
++        elif is_gdn:
++            if _can_use_gdn_add_rms_norm_dynamic_quant(layer, hidden_states, residual):
++                q_local, s_local, residual = _run_gdn_add_rms_norm_dynamic_quant(
++                    layer.input_layernorm, hidden_states, residual
++                )
++            else:
++                h_local, residual = layer.input_layernorm(hidden_states, residual)
++                q_local, s_local = torch_npu.npu_dynamic_quant(h_local, dst_type=torch.int8)
++        else:
++            norm_out, residual = maybe_fused_add_norm_quant(
++                hidden_states, residual, layer.input_layernorm, layer.self_attn.qkv_proj
++            )
++            if isinstance(norm_out, QuantizedActivation):
++                q_local, s_local = norm_out.data, norm_out.scale
++            else:
++                q_local, s_local = torch_npu.npu_dynamic_quant(norm_out, dst_type=torch.int8)
++
++        qa_full = _all_gather_int8_activation(q_local, s_local, padded_tokens, full_num_tokens, device_group)
++        del q_local, s_local
++
++        prev_ctx = set_adaptive_prefill_mmrs_ctx((hcom, tp_size, device_group, use_fused_mmrs, sp_pad))
++        try:
++            if is_gdn:
++                hidden_states = layer.linear_attn(hidden_states=qa_full)
++            else:
++                hidden_states = layer.self_attn(hidden_states=qa_full, positions=positions)
++        finally:
++            set_adaptive_prefill_mmrs_ctx(prev_ctx)
++        del qa_full
++
++        norm_out, residual = maybe_fused_add_norm_quant(
++            hidden_states, residual, layer.post_attention_layernorm, layer.mlp.gate_up_proj
++        )
++        if isinstance(norm_out, QuantizedActivation):
++            q_local, s_local = norm_out.data, norm_out.scale
++        else:
++            q_local, s_local = torch_npu.npu_dynamic_quant(norm_out, dst_type=torch.int8)
++        del norm_out
++
++        qa_full = _all_gather_int8_activation(q_local, s_local, padded_tokens, full_num_tokens, device_group)
++        del q_local, s_local
++        gate_up, _ = layer.mlp.gate_up_proj(qa_full)
++        del qa_full
++        if _can_use_swiglu_dynamic_quant(layer.mlp.down_proj, gate_up):
++            q_act, s_act = torch.ops._C_ascend.swiglu_bf16_dynamic_quant(gate_up)
++            orig_shape = (gate_up.shape[0], gate_up.shape[1] // 2)
++            del gate_up
++            act: torch.Tensor | QuantizedActivation = QuantizedActivation(
++                data=q_act,
++                scale=s_act,
++                orig_dtype=torch.bfloat16,
++                orig_shape=orig_shape,
++                quant_key=kInt8DynamicTokenSym,
++            )
++        else:
++            act = layer.mlp.act_fn(gate_up)
++            del gate_up
++        hidden_states = row_linear_w8a8_sp_rs(
++            layer.mlp.down_proj,
++            act,
++            hcom,
++            tp_size,
++            device_group,
++            use_fused_mmrs=use_fused_mmrs,
++            sp_pad=sp_pad,
++        )
++        del act
++
++    hidden_states, _ = model.norm(hidden_states, residual)
++    out_full = torch.empty(
++        (padded_tokens, hidden_states.shape[1]),
++        dtype=hidden_states.dtype,
++        device=hidden_states.device,
++    )
++    dist.all_gather_into_tensor(out_full, hidden_states.contiguous(), group=device_group)
++    return out_full[:full_num_tokens] if sp_pad > 0 else out_full
++
++
++def _qwen3_5_causal_lm_forward_adaptive_sp(
++    self,
++    input_ids: torch.Tensor,
++    positions: torch.Tensor,
++    intermediate_tensors: IntermediateTensors | None = None,
++    inputs_embeds: torch.Tensor | None = None,
++    **kwargs: object,
++):
++    return _run_qwen3_5_model_maybe_adaptive_sp(
++        self.model, input_ids, positions, intermediate_tensors, inputs_embeds
++    )
++
++
++def _qwen3_5_cond_gen_forward_adaptive_sp(
++    self,
++    input_ids: torch.Tensor,
++    positions: torch.Tensor,
++    intermediate_tensors: IntermediateTensors | None = None,
++    inputs_embeds: torch.Tensor | None = None,
++    **kwargs: object,
++) -> torch.Tensor | IntermediateTensors:
++    if intermediate_tensors is not None:
++        inputs_embeds = None
++    return _run_qwen3_5_model_maybe_adaptive_sp(
++        self.language_model.model, input_ids, positions, intermediate_tensors, inputs_embeds
++    )
++
++
+ # Apply this module's patches only where the standard worker patches load:
+ # patch/worker/__init__.py imports this module exclusively under
+ # STANDARD_WORKER_PATCHES, and utils.enable_sp reaches enable_dense_sp
+@@ -424,6 +932,8 @@ if get_current_hardware_profile().supports(HardwareCapability.STANDARD_WORKER_PA
+     # Qwen3.5-family FlashComm SP extension) and the dense-SP layer wiring.
+     Qwen3_5DecoderLayer.__init__ = _qwen3_5_decoder_layer_init_with_dense_sp
+     Qwen3_5DecoderLayer.forward = AscendQwen3_5DecoderLayer.forward
++    Qwen3_5ForCausalLMBase.forward = _qwen3_5_causal_lm_forward_adaptive_sp
++    Qwen3_5ForConditionalGeneration.forward = _qwen3_5_cond_gen_forward_adaptive_sp
+ 
+     for _model_cls in (Qwen3_5ForCausalLM, Qwen3_5MoeForCausalLM, Qwen3NextForCausalLM):
+         _patch_gdn_model_state_classmethods(_model_cls)
+diff --git a/vllm_ascend/worker/v2/spec_decode/target_dependent_ar/speculator.py b/vllm_ascend/worker/v2/spec_decode/target_dependent_ar/speculator.py
+index 10e4ae7e4..ead9fdada 100644
+--- a/vllm_ascend/worker/v2/spec_decode/target_dependent_ar/speculator.py
++++ b/vllm_ascend/worker/v2/spec_decode/target_dependent_ar/speculator.py
+@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any
+ 
+ import numpy as np
+ import torch
++from vllm import envs
+ from vllm.config import VllmConfig, replace, set_current_vllm_config
+ from vllm.config.compilation import CUDAGraphMode
+ from vllm.config.utils import hash_config_cached
+@@ -51,7 +52,7 @@ from vllm_ascend.attention.mla_v1 import AscendMLABackend, AscendMLAMetadata
+ from vllm_ascend.attention.sfa_v1 import AscendSFABackend
+ from vllm_ascend.compilation.updatable_graph import ContextSource, SharedSource
+ from vllm_ascend.ops.fused_moe.routed_experts import AscendRoutedExperts
+-from vllm_ascend.utils import model_supports_dcp, vllm_version_is
++from vllm_ascend.utils import lmhead_tp_enable, model_supports_dcp, vllm_version_is
+ from vllm_ascend.worker.dcp_utils import DCPManager
+ from vllm_ascend.worker.v2.aclgraph_utils import _get_graph_update_backend
+ from vllm_ascend.worker.v2.attn_utils import (
+@@ -87,6 +88,65 @@ class AscendTargetDependentARSpeculator(LmheadTPDraftSamplingMixin, TargetDepend
+         # NPU draft-logits kernels index the cache by request state.
+         return False
+ 
++    def _can_use_ascend_local_argmax(self, draft_logits: Any) -> bool:
++        """Whether greedy draft sampling can reduce locally before TP all-gather.
++
++        Eliminates full-vocab AllGather + Transpose + Cummax + ArgMaxV2 on MTP
++        draft steps while preserving exact greedy argmax semantics (lowest rank
++        on ties, exact FP32 token IDs for vocab <= 16M).
++        """
++        if (
++            draft_logits is not None
++            or self.acceptance_estimator is not None
++            or envs.VLLM_BATCH_INVARIANT
++            or lmhead_tp_enable()
++            or self.pcp_manager is not None
++        ):
++            return False
++        parallel_cfg = self.draft_vllm_config.parallel_config
++        if parallel_cfg.tensor_parallel_size <= 1 or parallel_cfg.prefill_context_parallel_size > 1:
++            return False
++        if not hasattr(self.model, "get_top_tokens"):
++            return False
++        lm_head = getattr(self.model, "lm_head", None)
++        if lm_head is None or getattr(lm_head, "tp_size", 1) <= 1:
++            return False
++        # FP32 index packing in LogitsProcessor.get_top_tokens is exact up to 2^24.
++        if getattr(lm_head, "org_vocab_size", 0) > (1 << 24):
++            return False
++        return True
++
++    def sample_draft(
++        self,
++        hidden_states: torch.Tensor,
++        sample_src_positions: torch.Tensor,
++        idx_mapping: torch.Tensor,
++        temperature: torch.Tensor,
++        seeds: torch.Tensor,
++        draft_step: torch.Tensor,
++        draft_logits: Any,
++        spec_step_idx: int = 0,
++        num_steps: int = 1,
++    ) -> torch.Tensor:
++        if self._can_use_ascend_local_argmax(draft_logits):
++            if not getattr(self, "_logged_local_argmax", False):
++                self._logged_local_argmax = True
++                logger.info(
++                    "AscendTargetDependentARSpeculator enabled local TP argmax reduction for greedy draft sampling."
++                )
++            return self.get_draft_top_tokens(hidden_states, spec_step_idx)
++        return super().sample_draft(
++            hidden_states,
++            sample_src_positions,
++            idx_mapping,
++            temperature,
++            seeds,
++            draft_step,
++            draft_logits,
++            spec_step_idx=spec_step_idx,
++            num_steps=num_steps,
++        )
++
+     def __init__(self, vllm_config: VllmConfig, device: torch.device):
+         """Override the upstream __init__ for Ascend NPUs.
+ 

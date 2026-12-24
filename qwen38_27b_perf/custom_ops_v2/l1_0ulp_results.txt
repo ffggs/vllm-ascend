@@ -1,0 +1,45 @@
+       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<frozen importlib.util>", line 91, in find_spec
+ModuleNotFoundError: No module named 'torchcodec'
+=== 1. swiglu_bf16_dynamic_quant ===
+[W1224 07:13:13.932064136 NPUCachingAllocator.cpp:193] Warning: The current CANN and Soc versions require processing for 32 padding size, with memory allocation. (function operator())
+  M=    1 H= 8704 | 0-ULP q=True (mis=0) s=True (s_max=0.00e+00) | ref=   49.3us opt=   23.4us speedup=2.11x save_65L=+1.68ms
+  M=   17 H= 8704 | 0-ULP q=True (mis=0) s=True (s_max=0.00e+00) | ref=   48.3us opt=   23.6us speedup=2.05x save_65L=+1.60ms
+  M=   65 H= 8704 | 0-ULP q=True (mis=0) s=True (s_max=0.00e+00) | ref=   47.5us opt=   23.3us speedup=2.04x save_65L=+1.57ms
+  M=  160 H= 8704 | 0-ULP q=True (mis=0) s=True (s_max=0.00e+00) | ref=   47.1us opt=   24.4us speedup=1.93x save_65L=+1.48ms
+  M=  320 H= 8704 | 0-ULP q=True (mis=0) s=True (s_max=0.00e+00) | ref=   48.1us opt=   23.8us speedup=2.02x save_65L=+1.58ms
+  M=16384 H= 8704 | 0-ULP q=True (mis=0) s=True (s_max=0.00e+00) | ref=  550.8us opt=  392.2us speedup=1.40x save_65L=+10.31ms
+  M=   80 H=17408 | 0-ULP q=True (mis=0) s=True (s_max=0.00e+00) | ref=   47.1us opt=   23.6us speedup=2.00x save_65L=+1.53ms
+  M=  160 H=17408 | 0-ULP q=True (mis=0) s=True (s_max=0.00e+00) | ref=   47.7us opt=   23.7us speedup=2.01x save_65L=+1.56ms
+  M=16384 H=17408 | 0-ULP q=True (mis=0) s=True (s_max=0.00e+00) | ref= 1123.7us opt=  678.0us speedup=1.66x save_65L=+28.98ms
+
+=== 2. gated_rmsnorm_bf16_dynamic_quant ===
+  -- weight dtype=torch.float32 --
+  M=    1 H=12 | 0-ULP q=True (mis=0) s=True (s_max=0.00e+00) | ref=  138.9us opt=   36.6us speedup=3.80x save_48L=+4.91ms
+  M=   17 H=12 | 0-ULP q=True (mis=0) s=True (s_max=0.00e+00) | ref=  136.3us opt=   35.7us speedup=3.82x save_48L=+4.83ms
+  M=  160 H=12 | 0-ULP q=True (mis=0) s=True (s_max=0.00e+00) | ref=  139.0us opt=   35.8us speedup=3.89x save_48L=+4.95ms
+  M=  320 H=12 | 0-ULP q=True (mis=0) s=True (s_max=0.00e+00) | ref=  138.3us opt=   36.1us speedup=3.84x save_48L=+4.91ms
+  M= 1435 H=12 | 0-ULP q=True (mis=0) s=True (s_max=0.00e+00) | ref=  138.2us opt=   36.4us speedup=3.80x save_48L=+4.89ms
+  M=16384 H=12 | 0-ULP q=True (mis=0) s=True (s_max=0.00e+00) | ref=  239.0us opt=  291.4us speedup=0.82x save_48L=-2.51ms
+  M=   80 H=24 | 0-ULP q=True (mis=0) s=True (s_max=0.00e+00) | ref=  136.7us opt=   35.3us speedup=3.87x save_48L=+4.87ms
+  M=  160 H=24 | 0-ULP q=True (mis=0) s=True (s_max=0.00e+00) | ref=  137.6us opt=   36.0us speedup=3.82x save_48L=+4.88ms
+  M=16384 H=24 | 0-ULP q=True (mis=0) s=True (s_max=0.00e+00) | ref=  504.1us opt=  444.3us speedup=1.13x save_48L=+2.87ms
+  -- weight dtype=torch.bfloat16 --
+  M=    1 H=12 | 0-ULP q=True (mis=0) s=True (s_max=0.00e+00) | ref=  137.2us opt=   36.4us speedup=3.77x save_48L=+4.84ms
+  M=   17 H=12 | 0-ULP q=True (mis=0) s=True (s_max=0.00e+00) | ref=  135.9us opt=   36.0us speedup=3.77x save_48L=+4.79ms
+  M=  160 H=12 | 0-ULP q=True (mis=0) s=True (s_max=0.00e+00) | ref=  137.3us opt=   36.2us speedup=3.80x save_48L=+4.85ms
+  M=  320 H=12 | 0-ULP q=True (mis=0) s=True (s_max=0.00e+00) | ref=  138.0us opt=   36.0us speedup=3.83x save_48L=+4.89ms
+  M= 1435 H=12 | 0-ULP q=True (mis=0) s=True (s_max=0.00e+00) | ref=  136.7us opt=   37.3us speedup=3.67x save_48L=+4.77ms
+  M=16384 H=12 | 0-ULP q=True (mis=0) s=True (s_max=0.00e+00) | ref=  239.1us opt=  292.1us speedup=0.82x save_48L=-2.55ms
+  M=   80 H=24 | 0-ULP q=True (mis=0) s=True (s_max=0.00e+00) | ref=  136.7us opt=   36.1us speedup=3.79x save_48L=+4.83ms
+  M=  160 H=24 | 0-ULP q=True (mis=0) s=True (s_max=0.00e+00) | ref=  136.3us opt=   36.1us speedup=3.77x save_48L=+4.81ms
+  M=16384 H=24 | 0-ULP q=True (mis=0) s=True (s_max=0.00e+00) | ref=  515.6us opt=  444.8us speedup=1.16x save_48L=+3.40ms
+
+=== 3. add_rms_norm_bf16_dynamic_quant ===
+  M=    1 D=5120 | 0-ULP q=True (mis=0) s=True (s_max=0.00e+00) x_out=True | ref=   63.8us opt=   40.3us speedup=1.58x save_48L=+1.13ms
+  M=   17 D=5120 | 0-ULP q=True (mis=0) s=True (s_max=0.00e+00) x_out=True | ref=   62.3us opt=   40.3us speedup=1.55x save_48L=+1.06ms
+  M=   65 D=5120 | 0-ULP q=True (mis=0) s=True (s_max=0.00e+00) x_out=True | ref=   61.4us opt=   40.7us speedup=1.51x save_48L=+0.99ms
+  M=  160 D=5120 | 0-ULP q=True (mis=0) s=True (s_max=0.00e+00) x_out=True | ref=   62.3us opt=   40.1us speedup=1.55x save_48L=+1.07ms
+  M=  320 D=5120 | 0-ULP q=True (mis=0) s=True (s_max=0.00e+00) x_out=True | ref=   61.8us opt=   40.5us speedup=1.53x save_48L=+1.02ms
+  M= 1435 D=5120 | 0-ULP q=True (mis=0) s=True (s_max=0.00e+00) x_out=True | ref=   72.6us opt=   56.4us speedup=1.29x save_48L=+0.78ms
+  M=16384 D=5120 | 0-ULP q=True (mis=0) s=True (s_max=0.00e+00) x_out=True | ref=  884.7us opt=  599.4us speedup=1.48x save_48L=+13.69ms

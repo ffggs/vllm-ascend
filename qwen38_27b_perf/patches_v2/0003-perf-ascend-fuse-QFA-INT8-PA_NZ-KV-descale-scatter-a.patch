@@ -1,0 +1,223 @@
+From d5fbf544cb559ebd95e75f81e5a04f08de49d3ea Mon Sep 17 00:00:00 2001
+From: zhangshuai404 <451894026@qq.com>
+Date: Thu, 24 Dec 2026 01:07:40 +0000
+Subject: [PATCH 3/5] perf(ascend): fuse QFA INT8 PA_NZ KV/descale scatter and
+ write quant_flash_attn output in place
+
+---
+ vllm_ascend/attention/attention_int8_gqa.py |  22 ++--
+ vllm_ascend/ops/triton/qfa_kv_scatter.py    | 124 ++++++++++++++++++++
+ 2 files changed, 137 insertions(+), 9 deletions(-)
+
+diff --git a/vllm_ascend/attention/attention_int8_gqa.py b/vllm_ascend/attention/attention_int8_gqa.py
+index 699aeb516..78cc5d739 100644
+--- a/vllm_ascend/attention/attention_int8_gqa.py
++++ b/vllm_ascend/attention/attention_int8_gqa.py
+@@ -192,6 +192,7 @@ class AscendQFA3Int8Impl(AscendAttentionBackendImpl):
+         # host->device copy (aclrtMemcpy is rejected in GLOBAL capture).
+         self._p_scale = None
+         self._ones_v_scale = None
++        self._empty_lse = None
+ 
+     def _validate_supported_config(self) -> None:
+         """Reject unsupported combinations up front (review findings).
+@@ -219,10 +220,12 @@ class AscendQFA3Int8Impl(AscendAttentionBackendImpl):
+             )
+ 
+     def _capture_safe_constants(self, device):
+-        """p_scale, built once per device."""
++        """p_scale and empty LSE buffer, built once per device."""
+         if self._p_scale is None or self._p_scale.device != device:
+             self._p_scale = torch.tensor([QFA_INT8_SCALE_LEVEL], dtype=torch.float32, device=device)
+-        return self._p_scale
++        if self._empty_lse is None or self._empty_lse.device != device:
++            self._empty_lse = torch.empty((0,), dtype=torch.float32, device=device)
++        return self._p_scale, self._empty_lse
+ 
+     # ------------------------------------------------------------------
+     # per-step derivations (graph-replay safe; shared across layers via
+@@ -381,13 +384,10 @@ class AscendQFA3Int8Impl(AscendAttentionBackendImpl):
+         # Padded rows arrive clamped to slot 0 (null block), keeping shapes
+         # static for aclgraph capture.
+         from vllm_ascend.ops.triton.qfa_kv_scatter import (
+-            scatter_k_descale,
+-            scatter_kv_payload,
++            scatter_kv_and_descale,
+         )
+ 
+-        scatter_kv_payload(k_int8, k_nz, (pages, pos))
+-        scatter_kv_payload(v_int8, v_nz, (pages, pos))
+-        scatter_k_descale(k_descale_tok, k_descale, (pages, pos))
++        scatter_kv_and_descale(k_int8, v_int8, k_descale_tok, k_nz, k_descale, v_nz, (pages, pos))
+ 
+         notify_kv_cache_written()
+         return query, key, value, output
+@@ -465,7 +465,7 @@ class AscendQFA3Int8Impl(AscendAttentionBackendImpl):
+         q_int8, q_descale = torch_npu.npu_dynamic_quant(query[:num_tokens], dst_type=torch.int8)
+         q_descale_nt = q_descale.t().contiguous()  # NT: (Q_N, Q_T)
+ 
+-        p_scale = self._capture_safe_constants(query.device)
++        p_scale, empty_lse = self._capture_safe_constants(query.device)
+ 
+         cu_seqlens_q, seqused_kv = self._step_lengths(attn_metadata, num_tokens)
+         max_seqlen_q = attn_metadata.max_query_len or num_tokens
+@@ -479,6 +479,8 @@ class AscendQFA3Int8Impl(AscendAttentionBackendImpl):
+             paged_metadata = self._step_paged_metadata(attn_metadata, cu_seqlens_q, seqused_kv, max_seqlen_q, mask_mode)
+ 
+             options = self._step_qfa_options(attn_metadata, cu_seqlens_q, seqused_kv, max_seqlen_q, mask_mode)
++            out_slice = output[:num_tokens].view(num_tokens, self.num_heads, self.head_size)
++            use_direct_out = out_slice.is_contiguous()
+             attn_out, _ = flashinfer.quant_flash_attn(
+                 q_int8,
+                 k_nz,
+@@ -492,9 +494,11 @@ class AscendQFA3Int8Impl(AscendAttentionBackendImpl):
+                 softmax_scale=self.scale,
+                 win_left=-1,
+                 win_right=-1,
++                out=(out_slice, empty_lse) if use_direct_out else None,
+                 **options,
+             )
+-            output[:num_tokens] = attn_out.view(num_tokens, self.num_heads, self.head_size)
++            if not use_direct_out or attn_out.data_ptr() != out_slice.data_ptr():
++                out_slice.copy_(attn_out.view(num_tokens, self.num_heads, self.head_size))
+             return output
+ 
+     def _qfa_block_table(self, attn_metadata, batch_size: int) -> torch.Tensor:
+diff --git a/vllm_ascend/ops/triton/qfa_kv_scatter.py b/vllm_ascend/ops/triton/qfa_kv_scatter.py
+index 028e7dccb..2599c2d51 100644
+--- a/vllm_ascend/ops/triton/qfa_kv_scatter.py
++++ b/vllm_ascend/ops/triton/qfa_kv_scatter.py
+@@ -160,6 +160,130 @@ def scatter_kv_payload(
+     )
+ 
+ 
++@triton.jit(do_not_specialize=["num_tokens"])
++def _scatter_kv_and_descale_kernel(
++    k_source_ptr,
++    v_source_ptr,
++    kd_source_ptr,
++    k_cache_ptr,
++    v_cache_ptr,
++    kd_cache_ptr,
++    block_ids_ptr,
++    pos_ids_ptr,
++    num_tokens,
++    num_heads: tl.constexpr,
++    num_frags: tl.constexpr,
++    kv_block_stride: tl.constexpr,
++    kv_head_stride: tl.constexpr,
++    kv_frag_stride: tl.constexpr,
++    kv_pos_stride: tl.constexpr,
++    kd_block_stride: tl.constexpr,
++    kd_head_stride: tl.constexpr,
++    kd_pos_stride: tl.constexpr,
++    block_index_stride: tl.constexpr,
++    pos_index_stride: tl.constexpr,
++):
++    """Fused 3-in-1 PA_NZ scatter for K payload, V payload, and FP32 K descale.
++
++    Pure memory scatter (zero arithmetic): mathematically bit-exact with
++    calling scatter_kv_payload(K) + scatter_kv_payload(V) + scatter_k_descale(K_ds),
++    while cutting Triton launches by 3x and reusing (block, pos) index loads.
++    """
++    pid = tl.program_id(0)
++    stride = tl.num_programs(0)
++    total = num_tokens * num_heads
++    frag_offs = tl.arange(0, num_frags)
++    lane_offs = tl.arange(0, _LANE_BYTES)
++    frag_byte_offs = frag_offs[:, None] * _LANE_BYTES + lane_offs[None, :]
++    dst_frag_offs = frag_offs[:, None].to(tl.int64) * kv_frag_stride + lane_offs[None, :]
++
++    for work in range(pid, total, stride):
++        token = work // num_heads
++        head = work % num_heads
++        block = tl.load(block_ids_ptr + token * block_index_stride).to(tl.int64)
++        pos = tl.load(pos_ids_ptr + token * pos_index_stride).to(tl.int64)
++
++        src_base = (token * num_heads + head) * (num_frags * _LANE_BYTES)
++        k_val = tl.load(k_source_ptr + src_base + frag_byte_offs)
++        v_val = tl.load(v_source_ptr + src_base + frag_byte_offs)
++
++        dst_base = (
++            block * kv_block_stride
++            + head.to(tl.int64) * kv_head_stride
++            + pos * kv_pos_stride
++        )
++        tl.store(k_cache_ptr + dst_base + dst_frag_offs, k_val)
++        tl.store(v_cache_ptr + dst_base + dst_frag_offs, v_val)
++
++        kd_val = tl.load(kd_source_ptr + token * num_heads + head)
++        kd_dst = block * kd_block_stride + head.to(tl.int64) * kd_head_stride + pos * kd_pos_stride
++        tl.store(kd_cache_ptr + kd_dst, kd_val)
++
++
++def scatter_kv_and_descale(
++    k_payload: torch.Tensor,
++    v_payload: torch.Tensor,
++    k_descale_tok: torch.Tensor,
++    k_cache: torch.Tensor,
++    k_descale_cache: torch.Tensor,
++    v_cache: torch.Tensor,
++    slot_index: tuple[torch.Tensor, torch.Tensor],
++) -> None:
++    """Fused 3-in-1 bit-exact scatter of INT8 K, INT8 V, and FP32 K descale."""
++    block_ids, pos_ids = slot_index
++    num_tokens = block_ids.numel()
++    if num_tokens == 0:
++        return
++    num_heads, num_frags = k_cache.shape[1], k_cache.shape[2]
++    if not (_is_pow2(num_heads) and _is_pow2(num_frags)):
++        raise ValueError(
++            "scatter_kv_and_descale requires power-of-two head and fragment counts "
++            f"(got heads={num_heads}, frags={num_frags})."
++        )
++    if (
++        k_cache.shape != v_cache.shape
++        or k_cache.stride() != v_cache.stride()
++        or k_cache.shape[-1] != 32
++        or k_cache.stride(-1) != 1
++    ):
++        scatter_kv_payload(k_payload, k_cache, slot_index)
++        scatter_kv_payload(v_payload, v_cache, slot_index)
++        scatter_k_descale(k_descale_tok, k_descale_cache, slot_index)
++        return
++    k_src = k_payload.contiguous().view(torch.int8).view(-1)
++    v_src = v_payload.contiguous().view(torch.int8).view(-1)
++    kd_src = k_descale_tok.contiguous().view(-1)
++    expected_kv = num_tokens * num_heads * num_frags * 32
++    expected_kd = num_tokens * num_heads
++    if k_src.numel() != expected_kv or v_src.numel() != expected_kv or kd_src.numel() != expected_kd:
++        raise ValueError(
++            f"KV/descale element count mismatch: k={k_src.numel()}, v={v_src.numel()}, kd={kd_src.numel()}."
++        )
++    _scatter_kv_and_descale_kernel[(min(num_tokens * num_heads, _MAX_GRID_0),)](
++        k_src,
++        v_src,
++        kd_src,
++        k_cache,
++        v_cache,
++        k_descale_cache,
++        block_ids,
++        pos_ids,
++        num_tokens,
++        num_heads,
++        num_frags,
++        k_cache.stride(0),
++        k_cache.stride(1),
++        k_cache.stride(2),
++        k_cache.stride(3),
++        k_descale_cache.stride(0),
++        k_descale_cache.stride(1),
++        k_descale_cache.stride(2),
++        block_ids.stride(0),
++        pos_ids.stride(0),
++        num_warps=4,
++    )
++
++
+ def scatter_k_descale(
+     k_descale_tok: torch.Tensor,
+     cache: torch.Tensor,
+-- 
+2.34.1
+

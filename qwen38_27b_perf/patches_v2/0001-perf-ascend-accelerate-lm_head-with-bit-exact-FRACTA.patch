@@ -1,0 +1,225 @@
+From 70e40adb0016c2465666cdb55780a34f4693b541 Mon Sep 17 00:00:00 2001
+From: zhangshuai404 <451894026@qq.com>
+Date: Thu, 24 Dec 2026 01:07:39 +0000
+Subject: [PATCH 1/5] perf(ascend): accelerate lm_head with bit-exact
+ FRACTAL_NZ and local TP argmax for greedy MTP draft
+
+---
+ vllm_ascend/ops/vocab_parallel_embedding.py   | 82 +++++++++++++++++++
+ .../target_dependent_ar/speculator.py         | 62 +++++++++++++-
+ 2 files changed, 143 insertions(+), 1 deletion(-)
+
+diff --git a/vllm_ascend/ops/vocab_parallel_embedding.py b/vllm_ascend/ops/vocab_parallel_embedding.py
+index 5158396d9..846115d83 100644
+--- a/vllm_ascend/ops/vocab_parallel_embedding.py
++++ b/vllm_ascend/ops/vocab_parallel_embedding.py
+@@ -25,7 +25,9 @@ import torch
+ import torch.distributed as dist
+ from torch import nn
+ from torch.nn.parameter import Parameter
++from vllm import envs
+ from vllm.config import get_current_vllm_config
++from vllm.logger import logger
+ from vllm.distributed import divide
+ from vllm.distributed.parallel_state import get_pcp_group, get_tp_group
+ from vllm.forward_context import is_forward_context_available
+@@ -45,15 +47,19 @@ from vllm.model_executor.layers.vocab_parallel_embedding import (
+ )
+ from vllm.model_executor.utils import set_weight_attrs
+ 
++from vllm_ascend.ascend_config import get_ascend_config
++from vllm_ascend.device.hardware_profile import HardwareCapability, get_current_hardware_profile
+ from vllm_ascend.distributed.parallel_state import (
+     GroupCoordinator,
+     get_embed_tp_group,
+     get_lmhead_tp_group,
+ )
+ from vllm_ascend.utils import (
++    ACL_FORMAT_FRACTAL_NZ,
+     embedding_tp_enable,
+     enable_pcp_embedding_lmhead_weight_sharding,
+     get_potential_max_tokens,
++    is_internal_npu_format,
+     lmhead_tp_enable,
+     lmhead_tp_pad_rows,
+ )
+@@ -632,6 +638,78 @@ def project_fp32_lm_head(
+     return logits.reshape(*hidden_states.shape[:-1], -1)
+ 
+ 
++def _maybe_apply_nz_lm_head(
++    lm_head: ParallelLMHead,
++    hidden_states: torch.Tensor,
++    head_dtype: torch.dtype | None,
++) -> torch.Tensor | None:
++    """Project BF16/FP16 unquantized LM head using a cached FRACTAL_NZ transposed weight.
++
++    Safe across A2/A3 (allow_internal_format=True, weight_nz_mode!=0) while
++    transparently falling back on ACLNN-only devices (A5), batch-invariant mode,
++    small heads, quantized heads, or uninitialized capture streams.
++    """
++    if (
++        envs.VLLM_BATCH_INVARIANT
++        or hidden_states.device.type != "npu"
++        or hidden_states.ndim != 2
++        or hidden_states.numel() == 0
++        or hidden_states.dtype not in (torch.bfloat16, torch.float16)
++        or (head_dtype is not None and head_dtype != hidden_states.dtype)
++        or not isinstance(lm_head.quant_method, (UnquantizedEmbeddingMethod, UnquantizedLinearMethod))
++    ):
++        return None
++
++    if not get_current_hardware_profile().supports(HardwareCapability.QFA_INT8_PAGED_ATTENTION):
++        return None
++    if get_ascend_config().weight_nz_mode == 0:
++        return None
++
++    weight = lm_head.weight
++    if (
++        weight.ndim != 2
++        or weight.dtype != hidden_states.dtype
++        or weight.device != hidden_states.device
++        or not weight.is_contiguous()
++        or weight.shape[0] < 16384
++        or weight.shape[0] % 16 != 0
++        or weight.shape[1] % 16 != 0
++        or is_internal_npu_format(weight)
++    ):
++        return None
++
++    cache = getattr(lm_head, "_ascend_lmhead_nz_cache", None)
++    w_key = (weight._version, weight.data_ptr(), weight.shape)
++    if cache is not None and cache[0] == w_key:
++        weight_nz = cache[1]
++    else:
++        if hasattr(torch.npu, "is_current_stream_capturing") and torch.npu.is_current_stream_capturing():
++            return None
++        import torch_npu
++
++        prev_allow = getattr(torch_npu.npu.config, "allow_internal_format", False)
++        try:
++            torch_npu.npu.config.allow_internal_format = True
++            # Keep [N, K] layout (non-transposed) in FRACTAL_NZ and execute via
++            # F.linear so CANN selects the identical bit-exact K-tiling schedule
++            # as stock ND F.linear across all M (including M=1, M=5) while
++            # delivering full FRACTAL_NZ memory-bandwidth speedup.
++            weight_nz = torch_npu.npu_format_cast(weight, ACL_FORMAT_FRACTAL_NZ)
++        finally:
++            torch_npu.npu.config.allow_internal_format = prev_allow
++        if not is_internal_npu_format(weight_nz):
++            return None
++        lm_head._ascend_lmhead_nz_cache = (w_key, weight_nz)
++        logger.info_once(
++            "AscendLogitsProcessor cached FRACTAL_NZ LM head weight (shape=%s, dtype=%s, fmt=%s).",
++            tuple(weight.shape),
++            weight.dtype,
++            torch_npu.get_npu_format(weight_nz),
++        )
++
++    return torch.nn.functional.linear(hidden_states, weight_nz)
++
++
+ class AscendLogitsProcessor(LogitsProcessor):
+     """
+     Register LogitsProcessor as a custom op for Ascend.
+@@ -658,6 +736,10 @@ class AscendLogitsProcessor(LogitsProcessor):
+             logits = projection_hook(lm_head, hidden_states, self.head_dtype)
+             if logits is not None:
+                 return logits
++        if embedding_bias is None:
++            nz_logits = _maybe_apply_nz_lm_head(lm_head, hidden_states, self.head_dtype)
++            if nz_logits is not None:
++                return nz_logits
+         return super()._apply_head(lm_head, hidden_states, embedding_bias)
+ 
+     def _get_logits(
+diff --git a/vllm_ascend/worker/v2/spec_decode/target_dependent_ar/speculator.py b/vllm_ascend/worker/v2/spec_decode/target_dependent_ar/speculator.py
+index 10e4ae7e4..ead9fdada 100644
+--- a/vllm_ascend/worker/v2/spec_decode/target_dependent_ar/speculator.py
++++ b/vllm_ascend/worker/v2/spec_decode/target_dependent_ar/speculator.py
+@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any
+ 
+ import numpy as np
+ import torch
++from vllm import envs
+ from vllm.config import VllmConfig, replace, set_current_vllm_config
+ from vllm.config.compilation import CUDAGraphMode
+ from vllm.config.utils import hash_config_cached
+@@ -51,7 +52,7 @@ from vllm_ascend.attention.mla_v1 import AscendMLABackend, AscendMLAMetadata
+ from vllm_ascend.attention.sfa_v1 import AscendSFABackend
+ from vllm_ascend.compilation.updatable_graph import ContextSource, SharedSource
+ from vllm_ascend.ops.fused_moe.routed_experts import AscendRoutedExperts
+-from vllm_ascend.utils import model_supports_dcp, vllm_version_is
++from vllm_ascend.utils import lmhead_tp_enable, model_supports_dcp, vllm_version_is
+ from vllm_ascend.worker.dcp_utils import DCPManager
+ from vllm_ascend.worker.v2.aclgraph_utils import _get_graph_update_backend
+ from vllm_ascend.worker.v2.attn_utils import (
+@@ -87,6 +88,65 @@ class AscendTargetDependentARSpeculator(LmheadTPDraftSamplingMixin, TargetDepend
+         # NPU draft-logits kernels index the cache by request state.
+         return False
+ 
++    def _can_use_ascend_local_argmax(self, draft_logits: Any) -> bool:
++        """Whether greedy draft sampling can reduce locally before TP all-gather.
++
++        Eliminates full-vocab AllGather + Transpose + Cummax + ArgMaxV2 on MTP
++        draft steps while preserving exact greedy argmax semantics (lowest rank
++        on ties, exact FP32 token IDs for vocab <= 16M).
++        """
++        if (
++            draft_logits is not None
++            or self.acceptance_estimator is not None
++            or envs.VLLM_BATCH_INVARIANT
++            or lmhead_tp_enable()
++            or self.pcp_manager is not None
++        ):
++            return False
++        parallel_cfg = self.draft_vllm_config.parallel_config
++        if parallel_cfg.tensor_parallel_size <= 1 or parallel_cfg.prefill_context_parallel_size > 1:
++            return False
++        if not hasattr(self.model, "get_top_tokens"):
++            return False
++        lm_head = getattr(self.model, "lm_head", None)
++        if lm_head is None or getattr(lm_head, "tp_size", 1) <= 1:
++            return False
++        # FP32 index packing in LogitsProcessor.get_top_tokens is exact up to 2^24.
++        if getattr(lm_head, "org_vocab_size", 0) > (1 << 24):
++            return False
++        return True
++
++    def sample_draft(
++        self,
++        hidden_states: torch.Tensor,
++        sample_src_positions: torch.Tensor,
++        idx_mapping: torch.Tensor,
++        temperature: torch.Tensor,
++        seeds: torch.Tensor,
++        draft_step: torch.Tensor,
++        draft_logits: Any,
++        spec_step_idx: int = 0,
++        num_steps: int = 1,
++    ) -> torch.Tensor:
++        if self._can_use_ascend_local_argmax(draft_logits):
++            if not getattr(self, "_logged_local_argmax", False):
++                self._logged_local_argmax = True
++                logger.info(
++                    "AscendTargetDependentARSpeculator enabled local TP argmax reduction for greedy draft sampling."
++                )
++            return self.get_draft_top_tokens(hidden_states, spec_step_idx)
++        return super().sample_draft(
++            hidden_states,
++            sample_src_positions,
++            idx_mapping,
++            temperature,
++            seeds,
++            draft_step,
++            draft_logits,
++            spec_step_idx=spec_step_idx,
++            num_steps=num_steps,
++        )
++
+     def __init__(self, vllm_config: VllmConfig, device: torch.device):
+         """Override the upstream __init__ for Ascend NPUs.
+ 
+-- 
+2.34.1
+

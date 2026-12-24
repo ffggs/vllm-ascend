@@ -1,0 +1,31 @@
+{
+  "head": "b5d9af56f49be0278e726ae3328e0d4229ee0fdd",
+  "L1": {
+    "revision": "b5d9af56f49be0278e726ae3328e0d4229ee0fdd",
+    "status": "pass",
+    "file": "../../patches/dispatch_and_l1_tests.log",
+    "reason": "已在最终提交树实机通过全部 L1 零误差单测及 A5/weight_nz_mode=0 回退守卫测试。"
+  },
+  "L2": {
+    "revision": "b5d9af56f49be0278e726ae3328e0d4229ee0fdd",
+    "status": "pass",
+    "file": "../vllm_port/final/final.json",
+    "reason": "严格贪心 5/5 短提示（32/32 逐 token 一致）与 3/3 长上下文（8K/16K/128K90 均为 16/16 逐 token 一致）全部零误差通过。"
+  },
+  "L3": {
+    "revision": "b5d9af56f49be0278e726ae3328e0d4229ee0fdd",
+    "status": "pass",
+    "file": "../vllm_port/final/comparison.json",
+    "reason": "已在完整 ACLGraph FULL_DECODE_ONLY、90% 前缀缓存命中、MTP=4 接受/回滚、全并发扫描下完成精确 HEAD 端到端系统验证，并完成隔离 git worktree 补丁重放验证（patches/patch_replay.log）。"
+  },
+  "L4": {
+    "revision": "b5d9af56f49be0278e726ae3328e0d4229ee0fdd",
+    "status": "out_of_scope",
+    "file": "",
+    "reason": "本次优化任务未提供外部任务评测数据集；全部 10 项采纳优化均为 L1/L2 严格 bit-exact（0 ULP）等价实现，若需外部业务集（如 GPQA/MMLU）评估可按多随机种子配对脚本追加。"
+  },
+  "platforms": {
+    "A2": "",
+    "A3": "A3/device.json"
+  }
+}

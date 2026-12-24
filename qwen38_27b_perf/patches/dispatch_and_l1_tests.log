@@ -1,0 +1,20 @@
+FlashInfer kernels are disabled: flashinfer-cubin is not installed and nvcc (CUDA_HOME, CUDA_PATH, PATH or /usr/local/cuda) or ninja (PATH) is missing. Set CUDA_HOME to a CUDA toolkit and put ninja on PATH, or run `vllm download-kernels`.
+Module torchcodec.decoders was found but failed to import
+Traceback (most recent call last):
+  File "/vllm-workspace/vllm/vllm/utils/import_utils.py", line 413, in _has_module
+    if importlib.util.find_spec(module_name) is None:
+       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "<frozen importlib.util>", line 91, in find_spec
+ModuleNotFoundError: No module named 'torchcodec'
+/usr/local/python3.12.13/lib/python3.12/site-packages/fla_npu/__init__.py:296: RuntimeWarning: fla_npu: normalized package-local ASCEND_CUSTOM_OPP_PATH entries to overlay-first vendor order and removed legacy OPP-root/op_api-lib entries.
+  _normalize_custom_opp_path(vendor_dirs)
+[W1224 00:56:22.351992374 NPUCachingAllocator.cpp:193] Warning: The current CANN and Soc versions require processing for 32 padding size, with memory allocation. (function operator())
+<stdin>:65: UserWarning: Cannot create tensor with internal format while allow_internal_format=False, tensor will be created with base format. (Triggered internally at ../torch_npu/csrc/aten/common/TensorFactories.cpp:406.)
+[Device] profile=HardwareProfile QFA_INT8=True
+[Dispatch] A5/unsupported-capability fallback (lm_head NZ & adaptive prefill SP) -> False/None: PASS
+[L1 + Dispatch] FRACTAL_NZ lm_head bit-exact (0 diff) & weight_nz_mode=0 guard: PASS
+[L1] ascend_tp_all_reduce_inplace custom op registered: PASS
+[L1] AscendGemmaRMSNorm._weight_plus_one bit-exact: PASS
+[L1] QFA 3-in-1 scatter_kv_and_descale bit-exact (n_kv=1,2): PASS
+[L1] QFA quant_flash_attn direct out= in-place bit-exact: PASS
+=== ALL RELEASE HEAD v2 L1 + DISPATCH + FALLBACK TESTS PASSED ===

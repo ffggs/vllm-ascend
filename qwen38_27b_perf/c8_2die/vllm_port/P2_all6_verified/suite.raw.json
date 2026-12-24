@@ -1,0 +1,91 @@
+{
+  "mode": "suite",
+  "model": "qwen3.8",
+  "base_url": "http://127.0.0.1:8100",
+  "accuracy": {
+    "short_rows": [
+      {
+        "token_count": 32,
+        "exact_prefix": 32,
+        "first_tok_match": true,
+        "passed": true,
+        "comparison": "token_ids",
+        "id": "P0_systems"
+      },
+      {
+        "token_count": 32,
+        "exact_prefix": 11,
+        "first_tok_match": true,
+        "passed": false,
+        "comparison": "token_ids",
+        "first_divergence": {
+          "index": 11,
+          "expected": 496,
+          "actual": 436
+        },
+        "id": "P1_coding"
+      },
+      {
+        "token_count": 32,
+        "exact_prefix": 32,
+        "first_tok_match": true,
+        "passed": true,
+        "comparison": "token_ids",
+        "id": "P2_math"
+      },
+      {
+        "token_count": 32,
+        "exact_prefix": 32,
+        "first_tok_match": true,
+        "passed": true,
+        "comparison": "token_ids",
+        "id": "P3_chinese"
+      },
+      {
+        "token_count": 32,
+        "exact_prefix": 32,
+        "first_tok_match": true,
+        "passed": true,
+        "comparison": "token_ids",
+        "id": "P4_json"
+      }
+    ],
+    "long_rows": [
+      {
+        "token_count": 16,
+        "exact_prefix": 16,
+        "first_tok_match": true,
+        "passed": true,
+        "comparison": "token_ids",
+        "top5_hits": 16,
+        "comparable_prefix": 16,
+        "id": "8k"
+      },
+      {
+        "token_count": 16,
+        "exact_prefix": 16,
+        "first_tok_match": true,
+        "passed": true,
+        "comparison": "token_ids",
+        "top5_hits": 16,
+        "comparable_prefix": 16,
+        "id": "16k"
+      },
+      {
+        "token_count": 16,
+        "exact_prefix": 16,
+        "first_tok_match": true,
+        "passed": true,
+        "comparison": "token_ids",
+        "top5_hits": 16,
+        "comparable_prefix": 16,
+        "id": "128k90"
+      }
+    ],
+    "long_checked": true,
+    "policy": "strict_greedy_per_row",
+    "short_first_tok": "5/5",
+    "long_first_tok": "3/3",
+    "passed": false
+  }
+}

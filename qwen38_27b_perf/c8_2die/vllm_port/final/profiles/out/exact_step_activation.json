@@ -1,0 +1,1365 @@
+{
+  "topology": "c8_2die",
+  "cap_bs": 16,
+  "stock": {
+    "n_complete_steps": 5,
+    "by_type": {
+      "MatMulV2": {
+        "per_step": 5.0,
+        "ms_per_step": 5.14,
+        "raw": 25
+      },
+      "hcom_allGather_": {
+        "per_step": 17.0,
+        "ms_per_step": 0.771,
+        "raw": 85
+      },
+      "Transpose": {
+        "per_step": 29.0,
+        "ms_per_step": 0.448,
+        "raw": 145
+      },
+      "_gather_draft_sampled_kernel": {
+        "per_step": 1.0,
+        "ms_per_step": 0.045,
+        "raw": 5
+      },
+      "Sub": {
+        "per_step": 8.0,
+        "ms_per_step": 0.016,
+        "raw": 40
+      },
+      "_compute_local_logits_stats_kernel": {
+        "per_step": 1.0,
+        "ms_per_step": 0.088,
+        "raw": 5
+      },
+      "_probabilistic_rejection_kernel": {
+        "per_step": 1.0,
+        "ms_per_step": 0.008,
+        "raw": 5
+      },
+      "_resample_kernel": {
+        "per_step": 1.0,
+        "ms_per_step": 0.077,
+        "raw": 5
+      },
+      "_categorical_finalize_kernel": {
+        "per_step": 1.0,
+        "ms_per_step": 0.099,
+        "raw": 5
+      },
+      "_get_num_sampled_and_rejected_kernel": {
+        "per_step": 1.0,
+        "ms_per_step": 0.004,
+        "raw": 5
+      },
+      "IndexCheck": {
+        "per_step": 27.0,
+        "ms_per_step": 0.25,
+        "raw": 135
+      },
+      "Index": {
+        "per_step": 26.0,
+        "ms_per_step": 0.799,
+        "raw": 130
+      },
+      "NotEqual": {
+        "per_step": 5.0,
+        "ms_per_step": 0.14,
+        "raw": 25
+      },
+      "Cast": {
+        "per_step": 37.0,
+        "ms_per_step": 0.047,
+        "raw": 185
+      },
+      "ReduceSum": {
+        "per_step": 1.0,
+        "ms_per_step": 0.007,
+        "raw": 5
+      },
+      "Minimum": {
+        "per_step": 1.0,
+        "ms_per_step": 0.003,
+        "raw": 5
+      },
+      "_post_update_kernel": {
+        "per_step": 1.0,
+        "ms_per_step": 0.006,
+        "raw": 5
+      },
+      "_scatter_num_accepted_kernel": {
+        "per_step": 1.0,
+        "ms_per_step": 0.004,
+        "raw": 5
+      },
+      "postprocess_mamba_fused_kernel": {
+        "per_step": 1.0,
+        "ms_per_step": 0.009,
+        "raw": 5
+      },
+      "Fill": {
+        "per_step": 6.0,
+        "ms_per_step": 0.01,
+        "raw": 30
+      },
+      "_prepare_prefill_inputs_kernel": {
+        "per_step": 1.0,
+        "ms_per_step": 0.006,
+        "raw": 5
+      },
+      "TensorMove": {
+        "per_step": 157.0,
+        "ms_per_step": 1.256,
+        "raw": 785
+      },
+      "allreduceAicpuKernel": {
+        "per_step": 132.0,
+        "ms_per_step": 29.16,
+        "raw": 660
+      },
+      "Add": {
+        "per_step": 177.0,
+        "ms_per_step": 0.352,
+        "raw": 885
+      },
+      "GreaterEqual": {
+        "per_step": 5.0,
+        "ms_per_step": 0.014,
+        "raw": 25
+      },
+      "Less": {
+        "per_step": 5.0,
+        "ms_per_step": 0.013,
+        "raw": 25
+      },
+      "LogicalAnd": {
+        "per_step": 5.0,
+        "ms_per_step": 0.008,
+        "raw": 25
+      },
+      "Mul": {
+        "per_step": 30.0,
+        "ms_per_step": 0.3,
+        "raw": 150
+      },
+      "LogicalNot": {
+        "per_step": 5.0,
+        "ms_per_step": 0.007,
+        "raw": 25
+      },
+      "GatherV2": {
+        "per_step": 5.0,
+        "ms_per_step": 0.042,
+        "raw": 25
+      },
+      "MaskedFill": {
+        "per_step": 9.0,
+        "ms_per_step": 0.182,
+        "raw": 45
+      },
+      "hcom_allReduce_": {
+        "per_step": 150.0,
+        "ms_per_step": 4.646,
+        "raw": 750
+      },
+      "GemmaRmsNorm": {
+        "per_step": 13.0,
+        "ms_per_step": 0.124,
+        "raw": 65
+      },
+      "ConcatD": {
+        "per_step": 4.0,
+        "ms_per_step": 0.023,
+        "raw": 20
+      },
+      "DynamicQuant": {
+        "per_step": 280.0,
+        "ms_per_step": 2.5,
+        "raw": 1400
+      },
+      "QuantBatchMatmulV3": {
+        "per_step": 324.0,
+        "ms_per_step": 13.455,
+        "raw": 1620
+      },
+      "BroadcastTo": {
+        "per_step": 13.0,
+        "ms_per_step": 0.024,
+        "raw": 65
+      },
+      "split_qkv_rmsnorm_mrope_kernel": {
+        "per_step": 20.0,
+        "ms_per_step": 0.366,
+        "raw": 100
+      },
+      "Quantize": {
+        "per_step": 20.0,
+        "ms_per_step": 0.35,
+        "raw": 100
+      },
+      "ClipByValueV2": {
+        "per_step": 15.0,
+        "ms_per_step": 0.05,
+        "raw": 75
+      },
+      "FloorDiv": {
+        "per_step": 5.0,
+        "ms_per_step": 0.013,
+        "raw": 25
+      },
+      "FloorMod": {
+        "per_step": 5.0,
+        "ms_per_step": 0.012,
+        "raw": 25
+      },
+      "_scatter_kv_payload_kernel": {
+        "per_step": 40.0,
+        "ms_per_step": 0.327,
+        "raw": 200
+      },
+      "_scatter_k_descale_kernel": {
+        "per_step": 20.0,
+        "ms_per_step": 0.138,
+        "raw": 100
+      },
+      "Cummax": {
+        "per_step": 5.0,
+        "ms_per_step": 0.32,
+        "raw": 25
+      },
+      "FiQuantFlashAttnInt8Metadata": {
+        "per_step": 5.0,
+        "ms_per_step": 0.524,
+        "raw": 25
+      },
+      "FiQuantFlashAttnInt8": {
+        "per_step": 20.0,
+        "ms_per_step": 21.915,
+        "raw": 100
+      },
+      "Sigmoid": {
+        "per_step": 20.0,
+        "ms_per_step": 0.183,
+        "raw": 100
+      },
+      "AddRmsNormDynamicQuant": {
+        "per_step": 84.0,
+        "ms_per_step": 1.46,
+        "raw": 420
+      },
+      "SwiGlu": {
+        "per_step": 68.0,
+        "ms_per_step": 1.115,
+        "raw": 340
+      },
+      "AddRmsNorm": {
+        "per_step": 52.0,
+        "ms_per_step": 0.901,
+        "raw": 260
+      },
+      "ArgMaxV2": {
+        "per_step": 4.0,
+        "ms_per_step": 0.135,
+        "raw": 20
+      },
+      "ViewCopy": {
+        "per_step": 1.0,
+        "ms_per_step": 0.012,
+        "raw": 5
+      },
+      "_prepare_decode_inputs_kernel": {
+        "per_step": 1.0,
+        "ms_per_step": 0.005,
+        "raw": 5
+      },
+      "Axpy": {
+        "per_step": 5.0,
+        "ms_per_step": 0.062,
+        "raw": 25
+      },
+      "_compute_slot_mappings_kernel": {
+        "per_step": 4.0,
+        "ms_per_step": 0.078,
+        "raw": 20
+      },
+      "_update_draft_inputs_kernel": {
+        "per_step": 3.0,
+        "ms_per_step": 0.015,
+        "raw": 15
+      },
+      "IndexPutV2": {
+        "per_step": 1.0,
+        "ms_per_step": 0.012,
+        "raw": 5
+      },
+      "_expand_idx_mapping_kernel": {
+        "per_step": 1.0,
+        "ms_per_step": 0.004,
+        "raw": 5
+      },
+      "_prepare_pos_seq_lens_kernel": {
+        "per_step": 1.0,
+        "ms_per_step": 0.005,
+        "raw": 5
+      },
+      "_combine_sampled_and_draft_tokens_kernel": {
+        "per_step": 1.0,
+        "ms_per_step": 0.005,
+        "raw": 5
+      },
+      "_gather_block_tables_kernel": {
+        "per_step": 1.0,
+        "ms_per_step": 0.011,
+        "raw": 5
+      },
+      "preprocess_mamba_align_fused_kernel": {
+        "per_step": 1.0,
+        "ms_per_step": 0.015,
+        "raw": 5
+      },
+      "precopy_mamba_align_fused_kernel": {
+        "per_step": 1.0,
+        "ms_per_step": 0.009,
+        "raw": 5
+      },
+      "_aligned_indices_kernel": {
+        "per_step": 1.0,
+        "ms_per_step": 0.01,
+        "raw": 5
+      },
+      "_cached_decode_kernel": {
+        "per_step": 1.0,
+        "ms_per_step": 0.005,
+        "raw": 5
+      },
+      "_graph_state_kernel": {
+        "per_step": 1.0,
+        "ms_per_step": 0.003,
+        "raw": 5
+      },
+      "_prepare_rope_positions_kernel": {
+        "per_step": 1.0,
+        "ms_per_step": 0.047,
+        "raw": 5
+      },
+      "fused_gdn_prepare_kernel": {
+        "per_step": 48.0,
+        "ms_per_step": 0.466,
+        "raw": 240
+      },
+      "Slice": {
+        "per_step": 80.0,
+        "ms_per_step": 0.314,
+        "raw": 400
+      },
+      "CausalConv1d": {
+        "per_step": 48.0,
+        "ms_per_step": 1.191,
+        "raw": 240
+      },
+      "RecurrentGatedDeltaRule": {
+        "per_step": 48.0,
+        "ms_per_step": 7.423,
+        "raw": 240
+      },
+      "_layer_norm_fwd_1pass_kernel_npu": {
+        "per_step": 48.0,
+        "ms_per_step": 0.531,
+        "raw": 240
+      },
+      "allgatherAicpuKernel": {
+        "per_step": 1.0,
+        "ms_per_step": 0.15,
+        "raw": 5
+      }
+    },
+    "lm_head_nd": {
+      "per_step": 5.0,
+      "ms_per_step": 5.14,
+      "raw": 25
+    },
+    "lm_head_nz": {
+      "per_step": 0.0,
+      "ms_per_step": 0.0,
+      "raw": 0
+    },
+    "qfa_followed_by_tensormove": {
+      "per_step": 13.0,
+      "raw": 65
+    }
+  },
+  "final": {
+    "n_complete_steps": 6,
+    "by_type": {
+      "MatMulV2": {
+        "per_step": 5.0,
+        "ms_per_step": 4.806,
+        "raw": 30
+      },
+      "hcom_allGather_": {
+        "per_step": 17.0,
+        "ms_per_step": 0.335,
+        "raw": 102
+      },
+      "Transpose": {
+        "per_step": 29.0,
+        "ms_per_step": 0.434,
+        "raw": 174
+      },
+      "_gather_draft_sampled_kernel": {
+        "per_step": 1.0,
+        "ms_per_step": 0.045,
+        "raw": 6
+      },
+      "Sub": {
+        "per_step": 8.0,
+        "ms_per_step": 0.017,
+        "raw": 48
+      },
+      "_compute_local_logits_stats_kernel": {
+        "per_step": 1.0,
+        "ms_per_step": 0.091,
+        "raw": 6
+      },
+      "_probabilistic_rejection_kernel": {
+        "per_step": 1.0,
+        "ms_per_step": 0.008,
+        "raw": 6
+      },
+      "_resample_kernel": {
+        "per_step": 1.0,
+        "ms_per_step": 0.067,
+        "raw": 6
+      },
+      "_categorical_finalize_kernel": {
+        "per_step": 1.0,
+        "ms_per_step": 0.099,
+        "raw": 6
+      },
+      "_get_num_sampled_and_rejected_kernel": {
+        "per_step": 1.0,
+        "ms_per_step": 0.004,
+        "raw": 6
+      },
+      "IndexCheck": {
+        "per_step": 7.0,
+        "ms_per_step": 0.045,
+        "raw": 42
+      },
+      "Index": {
+        "per_step": 6.0,
+        "ms_per_step": 0.068,
+        "raw": 36
+      },
+      "NotEqual": {
+        "per_step": 1.0,
+        "ms_per_step": 0.003,
+        "raw": 6
+      },
+      "Cast": {
+        "per_step": 57.0,
+        "ms_per_step": 0.077,
+        "raw": 342
+      },
+      "ReduceSum": {
+        "per_step": 1.0,
+        "ms_per_step": 0.007,
+        "raw": 6
+      },
+      "Minimum": {
+        "per_step": 1.0,
+        "ms_per_step": 0.003,
+        "raw": 6
+      },
+      "_post_update_kernel": {
+        "per_step": 1.0,
+        "ms_per_step": 0.006,
+        "raw": 6
+      },
+      "_scatter_num_accepted_kernel": {
+        "per_step": 1.0,
+        "ms_per_step": 0.004,
+        "raw": 6
+      },
+      "postprocess_mamba_fused_kernel": {
+        "per_step": 1.0,
+        "ms_per_step": 0.009,
+        "raw": 6
+      },
+      "Fill": {
+        "per_step": 6.0,
+        "ms_per_step": 0.01,
+        "raw": 36
+      },
+      "_prepare_prefill_inputs_kernel": {
+        "per_step": 1.0,
+        "ms_per_step": 0.006,
+        "raw": 6
+      },
+      "TensorMove": {
+        "per_step": 4.0,
+        "ms_per_step": 0.033,
+        "raw": 24
+      },
+      "allreduceAicpuKernel": {
+        "per_step": 132.0,
+        "ms_per_step": 27.128,
+        "raw": 792
+      },
+      "Add": {
+        "per_step": 10.0,
+        "ms_per_step": 0.026,
+        "raw": 60
+      },
+      "GreaterEqual": {
+        "per_step": 5.0,
+        "ms_per_step": 0.015,
+        "raw": 30
+      },
+      "Less": {
+        "per_step": 5.0,
+        "ms_per_step": 0.014,
+        "raw": 30
+      },
+      "LogicalAnd": {
+        "per_step": 5.0,
+        "ms_per_step": 0.008,
+        "raw": 30
+      },
+      "Mul": {
+        "per_step": 30.0,
+        "ms_per_step": 0.263,
+        "raw": 180
+      },
+      "LogicalNot": {
+        "per_step": 5.0,
+        "ms_per_step": 0.007,
+        "raw": 30
+      },
+      "GatherV2": {
+        "per_step": 5.0,
+        "ms_per_step": 0.043,
+        "raw": 30
+      },
+      "MaskedFill": {
+        "per_step": 5.0,
+        "ms_per_step": 0.069,
+        "raw": 30
+      },
+      "hcom_allReduce_": {
+        "per_step": 150.0,
+        "ms_per_step": 4.033,
+        "raw": 900
+      },
+      "GemmaRmsNorm": {
+        "per_step": 13.0,
+        "ms_per_step": 0.116,
+        "raw": 78
+      },
+      "ConcatD": {
+        "per_step": 4.0,
+        "ms_per_step": 0.023,
+        "raw": 24
+      },
+      "DynamicQuant": {
+        "per_step": 232.0,
+        "ms_per_step": 2.154,
+        "raw": 1392
+      },
+      "QuantBatchMatmulV3": {
+        "per_step": 324.0,
+        "ms_per_step": 13.205,
+        "raw": 1944
+      },
+      "split_qkv_rmsnorm_mrope_kernel": {
+        "per_step": 20.0,
+        "ms_per_step": 0.378,
+        "raw": 120
+      },
+      "Quantize": {
+        "per_step": 20.0,
+        "ms_per_step": 0.339,
+        "raw": 120
+      },
+      "ClipByValueV2": {
+        "per_step": 15.0,
+        "ms_per_step": 0.05,
+        "raw": 90
+      },
+      "FloorDiv": {
+        "per_step": 5.0,
+        "ms_per_step": 0.013,
+        "raw": 30
+      },
+      "BroadcastTo": {
+        "per_step": 5.0,
+        "ms_per_step": 0.009,
+        "raw": 30
+      },
+      "FloorMod": {
+        "per_step": 5.0,
+        "ms_per_step": 0.013,
+        "raw": 30
+      },
+      "_scatter_kv_and_descale_kernel": {
+        "per_step": 20.0,
+        "ms_per_step": 0.202,
+        "raw": 120
+      },
+      "Cummax": {
+        "per_step": 5.0,
+        "ms_per_step": 0.331,
+        "raw": 30
+      },
+      "FiQuantFlashAttnInt8Metadata": {
+        "per_step": 5.0,
+        "ms_per_step": 0.502,
+        "raw": 30
+      },
+      "FiQuantFlashAttnInt8": {
+        "per_step": 20.0,
+        "ms_per_step": 21.96,
+        "raw": 120
+      },
+      "Sigmoid": {
+        "per_step": 20.0,
+        "ms_per_step": 0.183,
+        "raw": 120
+      },
+      "AddRmsNormDynamicQuant": {
+        "per_step": 84.0,
+        "ms_per_step": 1.582,
+        "raw": 504
+      },
+      "SwiGlu": {
+        "per_step": 68.0,
+        "ms_per_step": 1.132,
+        "raw": 408
+      },
+      "AddRmsNorm": {
+        "per_step": 52.0,
+        "ms_per_step": 0.805,
+        "raw": 312
+      },
+      "ArgMaxWithValue": {
+        "per_step": 4.0,
+        "ms_per_step": 0.09,
+        "raw": 24
+      },
+      "Pack": {
+        "per_step": 4.0,
+        "ms_per_step": 0.009,
+        "raw": 24
+      },
+      "StridedSlice": {
+        "per_step": 8.0,
+        "ms_per_step": 0.074,
+        "raw": 48
+      },
+      "ArgMaxV2": {
+        "per_step": 4.0,
+        "ms_per_step": 0.018,
+        "raw": 24
+      },
+      "GatherElementsV2": {
+        "per_step": 4.0,
+        "ms_per_step": 0.027,
+        "raw": 24
+      },
+      "ViewCopy": {
+        "per_step": 1.0,
+        "ms_per_step": 0.011,
+        "raw": 6
+      },
+      "_prepare_decode_inputs_kernel": {
+        "per_step": 1.0,
+        "ms_per_step": 0.005,
+        "raw": 6
+      },
+      "Axpy": {
+        "per_step": 5.0,
+        "ms_per_step": 0.085,
+        "raw": 30
+      },
+      "_compute_slot_mappings_kernel": {
+        "per_step": 4.0,
+        "ms_per_step": 0.072,
+        "raw": 24
+      },
+      "_update_draft_inputs_kernel": {
+        "per_step": 3.0,
+        "ms_per_step": 0.016,
+        "raw": 18
+      },
+      "IndexPutV2": {
+        "per_step": 1.0,
+        "ms_per_step": 0.012,
+        "raw": 6
+      },
+      "_expand_idx_mapping_kernel": {
+        "per_step": 1.0,
+        "ms_per_step": 0.004,
+        "raw": 6
+      },
+      "_prepare_pos_seq_lens_kernel": {
+        "per_step": 1.0,
+        "ms_per_step": 0.005,
+        "raw": 6
+      },
+      "_combine_sampled_and_draft_tokens_kernel": {
+        "per_step": 1.0,
+        "ms_per_step": 0.005,
+        "raw": 6
+      },
+      "_gather_block_tables_kernel": {
+        "per_step": 1.0,
+        "ms_per_step": 0.011,
+        "raw": 6
+      },
+      "preprocess_mamba_align_fused_kernel": {
+        "per_step": 1.0,
+        "ms_per_step": 0.015,
+        "raw": 6
+      },
+      "precopy_mamba_align_fused_kernel": {
+        "per_step": 1.0,
+        "ms_per_step": 0.013,
+        "raw": 6
+      },
+      "_aligned_indices_kernel": {
+        "per_step": 1.0,
+        "ms_per_step": 0.012,
+        "raw": 6
+      },
+      "_cached_decode_kernel": {
+        "per_step": 1.0,
+        "ms_per_step": 0.005,
+        "raw": 6
+      },
+      "_graph_state_kernel": {
+        "per_step": 1.0,
+        "ms_per_step": 0.003,
+        "raw": 6
+      },
+      "_prepare_rope_positions_kernel": {
+        "per_step": 1.0,
+        "ms_per_step": 0.047,
+        "raw": 6
+      },
+      "fused_gdn_prepare_kernel": {
+        "per_step": 48.0,
+        "ms_per_step": 0.465,
+        "raw": 288
+      },
+      "Slice": {
+        "per_step": 3.0,
+        "ms_per_step": 0.014,
+        "raw": 18
+      },
+      "CausalConv1d": {
+        "per_step": 48.0,
+        "ms_per_step": 1.171,
+        "raw": 288
+      },
+      "RecurrentGatedDeltaRule": {
+        "per_step": 48.0,
+        "ms_per_step": 7.391,
+        "raw": 288
+      },
+      "_layer_norm_fwd_1pass_kernel_npu": {
+        "per_step": 48.0,
+        "ms_per_step": 0.554,
+        "raw": 288
+      },
+      "allgatherAicpuKernel": {
+        "per_step": 1.0,
+        "ms_per_step": 0.157,
+        "raw": 6
+      }
+    },
+    "lm_head_nd": {
+      "per_step": 0.0,
+      "ms_per_step": 0.0,
+      "raw": 0
+    },
+    "lm_head_nz": {
+      "per_step": 5.0,
+      "ms_per_step": 4.806,
+      "raw": 30
+    },
+    "qfa_followed_by_tensormove": {
+      "per_step": 0.0,
+      "raw": 0
+    }
+  },
+  "prefill_stock": {
+    "ZerosLike": {
+      "count": 11,
+      "ms": 0.02
+    },
+    "Fill": {
+      "count": 20,
+      "ms": 0.032
+    },
+    "_apply_write_kernel": {
+      "count": 6,
+      "ms": 0.019
+    },
+    "_zero_kv_blocks_kernel": {
+      "count": 3,
+      "ms": 0.334
+    },
+    "Range": {
+      "count": 2,
+      "ms": 0.017
+    },
+    "_prepare_prefill_inputs_kernel": {
+      "count": 4,
+      "ms": 0.022
+    },
+    "_prepare_pos_seq_lens_kernel": {
+      "count": 2,
+      "ms": 0.007
+    },
+    "_combine_sampled_and_draft_tokens_kernel": {
+      "count": 2,
+      "ms": 0.004
+    },
+    "_gather_block_tables_kernel": {
+      "count": 2,
+      "ms": 0.005
+    },
+    "_compute_slot_mappings_kernel": {
+      "count": 2,
+      "ms": 0.042
+    },
+    "preprocess_mamba_align_fused_kernel": {
+      "count": 2,
+      "ms": 0.007
+    },
+    "precopy_mamba_align_fused_kernel": {
+      "count": 2,
+      "ms": 0.236
+    },
+    "IndexCheck": {
+      "count": 48,
+      "ms": 0.754
+    },
+    "Index": {
+      "count": 46,
+      "ms": 5.731
+    },
+    "_aligned_indices_kernel": {
+      "count": 2,
+      "ms": 0.005
+    },
+    "Axpy": {
+      "count": 2,
+      "ms": 0.023
+    },
+    "Sub": {
+      "count": 8,
+      "ms": 0.028
+    },
+    "Cast": {
+      "count": 120,
+      "ms": 0.808
+    },
+    "Greater": {
+      "count": 2,
+      "ms": 0.006
+    },
+    "GreaterEqual": {
+      "count": 4,
+      "ms": 0.022
+    },
+    "Less": {
+      "count": 4,
+      "ms": 0.026
+    },
+    "LogicalAnd": {
+      "count": 4,
+      "ms": 0.009
+    },
+    "Mul": {
+      "count": 42,
+      "ms": 4.092
+    },
+    "LogicalNot": {
+      "count": 4,
+      "ms": 0.009
+    },
+    "GatherV2": {
+      "count": 4,
+      "ms": 0.462
+    },
+    "MaskedFill": {
+      "count": 4,
+      "ms": 1.303
+    },
+    "TensorMove": {
+      "count": 304,
+      "ms": 29.024
+    },
+    "hcom_allReduce_": {
+      "count": 264,
+      "ms": 208.464
+    },
+    "allreduceAicpuKernel": {
+      "count": 264,
+      "ms": 668.085
+    },
+    "_prepare_rope_positions_kernel": {
+      "count": 2,
+      "ms": 1.122
+    },
+    "GemmaRmsNorm": {
+      "count": 8,
+      "ms": 1.489
+    },
+    "DynamicQuant": {
+      "count": 524,
+      "ms": 66.628
+    },
+    "QuantBatchMatmulV3": {
+      "count": 618,
+      "ms": 724.235
+    },
+    "fused_gdn_prepare_kernel": {
+      "count": 96,
+      "ms": 17.908
+    },
+    "CausalConv1d": {
+      "count": 96,
+      "ms": 48.856
+    },
+    "fused_gdn_gating_kernel": {
+      "count": 96,
+      "ms": 3.192
+    },
+    "_gather_ssm_states_kernel": {
+      "count": 96,
+      "ms": 1.03
+    },
+    "Transpose": {
+      "count": 420,
+      "ms": 35.547
+    },
+    "ChunkGatedDeltaRuleFwdPrepare": {
+      "count": 96,
+      "ms": 62.757
+    },
+    "ChunkFwdH": {
+      "count": 96,
+      "ms": 67.607
+    },
+    "ChunkFwdO": {
+      "count": 96,
+      "ms": 37.747
+    },
+    "_scatter_ssm_states_kernel": {
+      "count": 96,
+      "ms": 0.984
+    },
+    "_layer_norm_fwd_1pass_kernel_npu": {
+      "count": 96,
+      "ms": 25.038
+    },
+    "Add": {
+      "count": 330,
+      "ms": 0.709
+    },
+    "AddRmsNormDynamicQuant": {
+      "count": 162,
+      "ms": 49.107
+    },
+    "SwiGlu": {
+      "count": 130,
+      "ms": 48.839
+    },
+    "AddRmsNorm": {
+      "count": 98,
+      "ms": 30.838
+    },
+    "Slice": {
+      "count": 64,
+      "ms": 0.24
+    },
+    "split_qkv_rmsnorm_mrope_kernel": {
+      "count": 34,
+      "ms": 13.321
+    },
+    "Quantize": {
+      "count": 34,
+      "ms": 1.164
+    },
+    "ClipByValueV2": {
+      "count": 6,
+      "ms": 0.026
+    },
+    "FloorDiv": {
+      "count": 2,
+      "ms": 0.024
+    },
+    "BroadcastTo": {
+      "count": 10,
+      "ms": 0.041
+    },
+    "FloorMod": {
+      "count": 2,
+      "ms": 0.026
+    },
+    "_scatter_kv_payload_kernel": {
+      "count": 68,
+      "ms": 6.637
+    },
+    "_scatter_k_descale_kernel": {
+      "count": 34,
+      "ms": 1.3
+    },
+    "Cummax": {
+      "count": 2,
+      "ms": 0.168
+    },
+    "FiQuantFlashAttnInt8Metadata": {
+      "count": 2,
+      "ms": 0.49
+    },
+    "FiQuantFlashAttnInt8": {
+      "count": 34,
+      "ms": 133.182
+    },
+    "Sigmoid": {
+      "count": 34,
+      "ms": 3.94
+    },
+    "allgatherAicpuKernel": {
+      "count": 2,
+      "ms": 9.235
+    },
+    "MatMulV2": {
+      "count": 2,
+      "ms": 2.169
+    },
+    "hcom_allGather_": {
+      "count": 6,
+      "ms": 0.905
+    },
+    "_categorical_prepare_mass_kernel": {
+      "count": 2,
+      "ms": 0.02
+    },
+    "_categorical_sample_kernel": {
+      "count": 2,
+      "ms": 0.158
+    },
+    "_get_num_sampled_and_rejected_kernel": {
+      "count": 2,
+      "ms": 0.004
+    },
+    "_post_update_kernel": {
+      "count": 2,
+      "ms": 0.005
+    },
+    "_scatter_num_accepted_kernel": {
+      "count": 2,
+      "ms": 0.003
+    },
+    "postprocess_mamba_fused_kernel": {
+      "count": 2,
+      "ms": 0.016
+    },
+    "ConcatD": {
+      "count": 2,
+      "ms": 0.502
+    },
+    "IndexPutV2": {
+      "count": 2,
+      "ms": 0.018
+    }
+  },
+  "prefill_final": {
+    "ZerosLike": {
+      "count": 11,
+      "ms": 0.022
+    },
+    "Fill": {
+      "count": 20,
+      "ms": 0.035
+    },
+    "_apply_write_kernel": {
+      "count": 6,
+      "ms": 0.021
+    },
+    "_zero_kv_blocks_kernel": {
+      "count": 3,
+      "ms": 0.359
+    },
+    "Range": {
+      "count": 2,
+      "ms": 0.017
+    },
+    "_prepare_prefill_inputs_kernel": {
+      "count": 4,
+      "ms": 0.023
+    },
+    "_prepare_pos_seq_lens_kernel": {
+      "count": 2,
+      "ms": 0.006
+    },
+    "_combine_sampled_and_draft_tokens_kernel": {
+      "count": 2,
+      "ms": 0.003
+    },
+    "_gather_block_tables_kernel": {
+      "count": 2,
+      "ms": 0.005
+    },
+    "_compute_slot_mappings_kernel": {
+      "count": 2,
+      "ms": 0.041
+    },
+    "preprocess_mamba_align_fused_kernel": {
+      "count": 2,
+      "ms": 0.007
+    },
+    "precopy_mamba_align_fused_kernel": {
+      "count": 2,
+      "ms": 0.237
+    },
+    "IndexCheck": {
+      "count": 14,
+      "ms": 0.036
+    },
+    "Index": {
+      "count": 12,
+      "ms": 0.111
+    },
+    "_aligned_indices_kernel": {
+      "count": 2,
+      "ms": 0.005
+    },
+    "Axpy": {
+      "count": 2,
+      "ms": 0.03
+    },
+    "Sub": {
+      "count": 8,
+      "ms": 0.025
+    },
+    "Cast": {
+      "count": 120,
+      "ms": 0.727
+    },
+    "Greater": {
+      "count": 2,
+      "ms": 0.006
+    },
+    "GreaterEqual": {
+      "count": 4,
+      "ms": 0.024
+    },
+    "Less": {
+      "count": 4,
+      "ms": 0.027
+    },
+    "LogicalAnd": {
+      "count": 4,
+      "ms": 0.009
+    },
+    "Mul": {
+      "count": 42,
+      "ms": 4.241
+    },
+    "LogicalNot": {
+      "count": 4,
+      "ms": 0.009
+    },
+    "GatherV2": {
+      "count": 4,
+      "ms": 0.47
+    },
+    "MaskedFill": {
+      "count": 4,
+      "ms": 1.375
+    },
+    "allreduceAicpuKernel": {
+      "count": 136,
+      "ms": 22.197
+    },
+    "hcom_allReduce_": {
+      "count": 136,
+      "ms": 47.774
+    },
+    "allgatherAicpuKernel": {
+      "count": 131,
+      "ms": 15.481
+    },
+    "TensorMove": {
+      "count": 6,
+      "ms": 0.566
+    },
+    "_prepare_rope_positions_kernel": {
+      "count": 2,
+      "ms": 1.12
+    },
+    "GemmaRmsNorm": {
+      "count": 8,
+      "ms": 1.298
+    },
+    "DynamicQuant": {
+      "count": 428,
+      "ms": 48.87
+    },
+    "hcom_allGather_": {
+      "count": 391,
+      "ms": 44.295
+    },
+    "QuantBatchMatmulV3": {
+      "count": 490,
+      "ms": 497.802
+    },
+    "fused_gdn_prepare_kernel": {
+      "count": 96,
+      "ms": 19.904
+    },
+    "CausalConv1d": {
+      "count": 96,
+      "ms": 49.387
+    },
+    "fused_gdn_gating_kernel": {
+      "count": 96,
+      "ms": 3.404
+    },
+    "_gather_ssm_states_kernel": {
+      "count": 96,
+      "ms": 0.986
+    },
+    "Transpose": {
+      "count": 420,
+      "ms": 35.887
+    },
+    "ChunkGatedDeltaRuleFwdPrepare": {
+      "count": 96,
+      "ms": 62.613
+    },
+    "ChunkFwdH": {
+      "count": 96,
+      "ms": 68.389
+    },
+    "ChunkFwdO": {
+      "count": 96,
+      "ms": 37.473
+    },
+    "_scatter_ssm_states_kernel": {
+      "count": 96,
+      "ms": 0.975
+    },
+    "_layer_norm_fwd_1pass_kernel_npu": {
+      "count": 96,
+      "ms": 25.262
+    },
+    "MatmulReduceScatterV2": {
+      "count": 128,
+      "ms": 256.333
+    },
+    "AddRmsNormDynamicQuant": {
+      "count": 162,
+      "ms": 28.158
+    },
+    "SwiGlu": {
+      "count": 130,
+      "ms": 49.662
+    },
+    "AddRmsNorm": {
+      "count": 98,
+      "ms": 17.336
+    },
+    "split_qkv_rmsnorm_mrope_kernel": {
+      "count": 34,
+      "ms": 13.162
+    },
+    "Quantize": {
+      "count": 34,
+      "ms": 1.165
+    },
+    "ClipByValueV2": {
+      "count": 6,
+      "ms": 0.026
+    },
+    "FloorDiv": {
+      "count": 2,
+      "ms": 0.025
+    },
+    "BroadcastTo": {
+      "count": 6,
+      "ms": 0.016
+    },
+    "FloorMod": {
+      "count": 2,
+      "ms": 0.026
+    },
+    "_scatter_kv_and_descale_kernel": {
+      "count": 34,
+      "ms": 3.658
+    },
+    "Cummax": {
+      "count": 2,
+      "ms": 0.173
+    },
+    "FiQuantFlashAttnInt8Metadata": {
+      "count": 2,
+      "ms": 0.534
+    },
+    "FiQuantFlashAttnInt8": {
+      "count": 34,
+      "ms": 133.473
+    },
+    "Sigmoid": {
+      "count": 34,
+      "ms": 3.436
+    },
+    "Add": {
+      "count": 6,
+      "ms": 0.016
+    },
+    "MatMulV2": {
+      "count": 2,
+      "ms": 2.03
+    },
+    "_categorical_prepare_mass_kernel": {
+      "count": 2,
+      "ms": 0.023
+    },
+    "_categorical_sample_kernel": {
+      "count": 2,
+      "ms": 0.158
+    },
+    "_get_num_sampled_and_rejected_kernel": {
+      "count": 2,
+      "ms": 0.004
+    },
+    "_post_update_kernel": {
+      "count": 2,
+      "ms": 0.005
+    },
+    "_scatter_num_accepted_kernel": {
+      "count": 2,
+      "ms": 0.003
+    },
+    "postprocess_mamba_fused_kernel": {
+      "count": 2,
+      "ms": 0.019
+    },
+    "ConcatD": {
+      "count": 2,
+      "ms": 0.501
+    },
+    "IndexPutV2": {
+      "count": 2,
+      "ms": 0.019
+    }
+  }
+}
