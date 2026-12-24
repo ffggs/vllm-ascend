@@ -160,6 +160,130 @@ def scatter_kv_payload(
     )
 
 
+@triton.jit(do_not_specialize=["num_tokens"])
+def _scatter_kv_and_descale_kernel(
+    k_source_ptr,
+    v_source_ptr,
+    kd_source_ptr,
+    k_cache_ptr,
+    v_cache_ptr,
+    kd_cache_ptr,
+    block_ids_ptr,
+    pos_ids_ptr,
+    num_tokens,
+    num_heads: tl.constexpr,
+    num_frags: tl.constexpr,
+    kv_block_stride: tl.constexpr,
+    kv_head_stride: tl.constexpr,
+    kv_frag_stride: tl.constexpr,
+    kv_pos_stride: tl.constexpr,
+    kd_block_stride: tl.constexpr,
+    kd_head_stride: tl.constexpr,
+    kd_pos_stride: tl.constexpr,
+    block_index_stride: tl.constexpr,
+    pos_index_stride: tl.constexpr,
+):
+    """Fused 3-in-1 PA_NZ scatter for K payload, V payload, and FP32 K descale.
+
+    Pure memory scatter (zero arithmetic): mathematically bit-exact with
+    calling scatter_kv_payload(K) + scatter_kv_payload(V) + scatter_k_descale(K_ds),
+    while cutting Triton launches by 3x and reusing (block, pos) index loads.
+    """
+    pid = tl.program_id(0)
+    stride = tl.num_programs(0)
+    total = num_tokens * num_heads
+    frag_offs = tl.arange(0, num_frags)
+    lane_offs = tl.arange(0, _LANE_BYTES)
+    frag_byte_offs = frag_offs[:, None] * _LANE_BYTES + lane_offs[None, :]
+    dst_frag_offs = frag_offs[:, None].to(tl.int64) * kv_frag_stride + lane_offs[None, :]
+
+    for work in range(pid, total, stride):
+        token = work // num_heads
+        head = work % num_heads
+        block = tl.load(block_ids_ptr + token * block_index_stride).to(tl.int64)
+        pos = tl.load(pos_ids_ptr + token * pos_index_stride).to(tl.int64)
+
+        src_base = (token * num_heads + head) * (num_frags * _LANE_BYTES)
+        k_val = tl.load(k_source_ptr + src_base + frag_byte_offs)
+        v_val = tl.load(v_source_ptr + src_base + frag_byte_offs)
+
+        dst_base = (
+            block * kv_block_stride
+            + head.to(tl.int64) * kv_head_stride
+            + pos * kv_pos_stride
+        )
+        tl.store(k_cache_ptr + dst_base + dst_frag_offs, k_val)
+        tl.store(v_cache_ptr + dst_base + dst_frag_offs, v_val)
+
+        kd_val = tl.load(kd_source_ptr + token * num_heads + head)
+        kd_dst = block * kd_block_stride + head.to(tl.int64) * kd_head_stride + pos * kd_pos_stride
+        tl.store(kd_cache_ptr + kd_dst, kd_val)
+
+
+def scatter_kv_and_descale(
+    k_payload: torch.Tensor,
+    v_payload: torch.Tensor,
+    k_descale_tok: torch.Tensor,
+    k_cache: torch.Tensor,
+    k_descale_cache: torch.Tensor,
+    v_cache: torch.Tensor,
+    slot_index: tuple[torch.Tensor, torch.Tensor],
+) -> None:
+    """Fused 3-in-1 bit-exact scatter of INT8 K, INT8 V, and FP32 K descale."""
+    block_ids, pos_ids = slot_index
+    num_tokens = block_ids.numel()
+    if num_tokens == 0:
+        return
+    num_heads, num_frags = k_cache.shape[1], k_cache.shape[2]
+    if not (_is_pow2(num_heads) and _is_pow2(num_frags)):
+        raise ValueError(
+            "scatter_kv_and_descale requires power-of-two head and fragment counts "
+            f"(got heads={num_heads}, frags={num_frags})."
+        )
+    if (
+        k_cache.shape != v_cache.shape
+        or k_cache.stride() != v_cache.stride()
+        or k_cache.shape[-1] != 32
+        or k_cache.stride(-1) != 1
+    ):
+        scatter_kv_payload(k_payload, k_cache, slot_index)
+        scatter_kv_payload(v_payload, v_cache, slot_index)
+        scatter_k_descale(k_descale_tok, k_descale_cache, slot_index)
+        return
+    k_src = k_payload.contiguous().view(torch.int8).view(-1)
+    v_src = v_payload.contiguous().view(torch.int8).view(-1)
+    kd_src = k_descale_tok.contiguous().view(-1)
+    expected_kv = num_tokens * num_heads * num_frags * 32
+    expected_kd = num_tokens * num_heads
+    if k_src.numel() != expected_kv or v_src.numel() != expected_kv or kd_src.numel() != expected_kd:
+        raise ValueError(
+            f"KV/descale element count mismatch: k={k_src.numel()}, v={v_src.numel()}, kd={kd_src.numel()}."
+        )
+    _scatter_kv_and_descale_kernel[(min(num_tokens * num_heads, _MAX_GRID_0),)](
+        k_src,
+        v_src,
+        kd_src,
+        k_cache,
+        v_cache,
+        k_descale_cache,
+        block_ids,
+        pos_ids,
+        num_tokens,
+        num_heads,
+        num_frags,
+        k_cache.stride(0),
+        k_cache.stride(1),
+        k_cache.stride(2),
+        k_cache.stride(3),
+        k_descale_cache.stride(0),
+        k_descale_cache.stride(1),
+        k_descale_cache.stride(2),
+        block_ids.stride(0),
+        pos_ids.stride(0),
+        num_warps=4,
+    )
+
+
 def scatter_k_descale(
     k_descale_tok: torch.Tensor,
     cache: torch.Tensor,
