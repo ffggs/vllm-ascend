@@ -50,3 +50,33 @@ For this hybrid model, Mooncake truncates the last prompt token in `mooncake/bas
 The first P1 invocation (`tmp/benchmark_data/first-p1-check/`) checked the measurement setup. `VLLMCustomAPIChatStream` sets `stream=True` in the constructor but the static sweep checker complained about a missing explicit flag. Set it explicitly in the benchmark template for all subsequent comparisons. Exclude this first invocation from formal comparisons and collect another independent round. A single-token output has no TPOT. The tool's 99999 placeholder must be rendered as N/A.
 
 Use P1 input sets 2, 3 and 4 for paired measurements. The replacement set's 17 prompts were separately verified through the prefill tokenizer (`tmp/benchmark_data/tokenization-extra.json`). All other scenarios use sets 1, 2 and 3.
+
+### Target deployment baseline
+
+All 336 measured requests succeeded across 21 independent invocations. Values are arithmetic means across three runs per scenario. Ranges show the minimum and maximum run means. Decode reported proposals even for one-token requests, with zero accepted draft tokens in those windows. No second output token exists for measuring TPOT. The same cached token counts were observed across the three runs of each scenario. Raw AISBench, per-request checks and P/D counters are under `tmp/benchmark_data/base/<scenario>/<set>/`, with the audit summary in `verified.txt` and stage means in `stages.txt`.
+
+| Scenario | TTFT (ms) | TPOT (ms/token) | Output (tokens/s) | Total (tokens/s) | E2E (ms) | Draft acceptance | Measured prefix hits | Runs and ranges |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Prefill 16K/1, pc 0%, c16 | 8360.7 | N/A | 1.1086 | 18164.2 | 8361.2 | 0.00% | 0.0000% | 3 runs, TTFT 7986.9–8565.6 |
+| Prefill 128K/1, pc 0%, c16 | 57073.0 | N/A | 0.1518 | 19892.1 | 57073.4 | 0.00% | 0.0000% | 3 runs, TTFT 54642.3–58604.2 |
+| Prefill 128K/1, pc 90%, c16 | 10793.7 | N/A | 0.9258 | 121347.2 | 10794.1 | 0.00% | 89.9421% | 3 runs, TTFT 9651.1–11491.9 |
+| Decode 16K/1K, pc 100%, c16 | 1995.3 | 11.97 | 1112.1395 | 18906.4 | 14234.0 | 71.42% | 99.2248% | 3 runs, TTFT 1744.1–2237.9, TPOT 10.50–13.40, output 1053.37–1180.67 |
+| Decode 128K/1K, pc 100%, c16 | 2651.8 | 14.70 | 827.7749 | 106783.0 | 17658.8 | 57.33% | 99.9031% | 3 runs, TTFT 2454.8–2837.2, TPOT 11.70–18.10, output 604.13–1102.54 |
+| End-to-end 16K/1K, pc 0%, c16 | 8671.4 | 11.63 | 574.1315 | 9760.2 | 20560.9 | 65.00% | 0.0000% | 3 runs, TTFT 8134.3–8994.2, TPOT 11.40–11.90, output 482.18–637.35 |
+| End-to-end 128K/1K, pc 50%, c16 | 33789.8 | 9.67 | 233.8016 | 30160.4 | 43702.3 | 68.07% | 49.9027% | 3 runs, TTFT 32159.5–34820.3, TPOT 9.50–9.80, output 225.48–238.69 |
+
+### Initial bottleneck assessment
+
+The first complete pass covered all seven scenarios with MTP3 enabled. The service completed all 112 measured requests at peak concurrency 16. `tmp/tools/stages.py` computes stage means from differences in histogram sums and counts. Queueing includes the effect of requests competing for a busy prefill stage, so it cannot be treated as independently recoverable host work. The observed stage budgets favor reducing the service time of each prefill batch. Inspect pipeline idle time and per-layer costs before changing scheduling or individual kernels. The second priority is decode verification and draft cost per step, accounting for acceptance.
+
+## PT-20270101-01 Prefill pipeline and layer execution
+
+Started 2027-01-01T01:51:44+08:00. Analysis in progress.
+
+P2 round 1 spent 45.81 s in the prefill queue and 8.16 s in prefill execution on average. The decode server accounted for 0.29 s of the 54.64 s client TTFT. In round 2 these values were 49.18 s, 8.76 s, 0.29 s and 58.60 s. For E2 round 1, the prefill server alone accounted for 31.76 s of the 32.16 s TTFT. In P3 rounds 1 and 2 the computed prompt counts were identical at 210,928, with the same 334,576 external hits on decode. Prefill execution and queueing explain 1.80 s of the 1.84 s difference between client TTFTs. A dynamic trace using separate diagnostic requests will distinguish stage imbalance, host dispatch gaps and device costs.
+
+## PT-20270101-02 Draft and verification cost
+
+Started 2027-01-01T01:40:27+08:00. Analysis in progress.
+
+D1 and D2 each require 2,032 uncached prompt tokens across all 16 requests. D2 rounds 1 and 2 have draft acceptance rates of 54.22% and 36.11%, with TPOT of 14.3 and 18.1 ms. Each round uses a distinct prompt repeated 16 times. Compare the same prompts across versions and examine verification and proposal cost per iteration alongside acceptance. The prefill producer already uses `mtp_prefill_rows` to run attention and MoE on request tails, while still populating each prompt's draft KV. Any further pruning must preserve this state for decode.
