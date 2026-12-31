@@ -123,6 +123,32 @@ def test_gather_and_scatter_ssm_states(
     get_ascend_device_type() not in (AscendDeviceType.A2, AscendDeviceType.A3, AscendDeviceType.A5),
     reason="Requires Ascend A2/A3/A5",
 )
+def test_gather_bf16_ssm_states_with_strided_metadata() -> None:
+    # Padded GDN cache pages with the Qwen4 head layout. Select the same
+    # physical page twice, first as a continuation and then as a fresh row.
+    shape = (32, 128, 128)
+    row_size = math.prod(shape)
+    storage = torch.randn((3, row_size + 64), dtype=torch.bfloat16)
+    pages = storage.to("npu")
+    state = pages[:, :row_size].view(3, *shape)
+    indices = torch.tensor([2, 0, 2, 0, 1, 0], dtype=torch.int32, device="npu")[::2]
+    flags = torch.tensor([True, False, False, False, True, False], device="npu")[::2]
+    expected = storage[:, :row_size].view(3, *shape)
+    zero = torch.zeros_like(expected[0])
+
+    first = gather_ssm_states(state, indices, flags)
+    flags.logical_not_()
+    second = gather_ssm_states(state, indices, flags)
+
+    torch.testing.assert_close(first.cpu(), torch.stack([expected[2], zero, expected[1]]), rtol=0, atol=0)
+    torch.testing.assert_close(second.cpu(), torch.stack([zero, expected[2], zero]), rtol=0, atol=0)
+    torch.testing.assert_close(pages.cpu(), storage, rtol=0, atol=0)
+
+
+@pytest.mark.skipif(
+    get_ascend_device_type() not in (AscendDeviceType.A2, AscendDeviceType.A3, AscendDeviceType.A5),
+    reason="Requires Ascend A2/A3/A5",
+)
 def test_rejects_empty_state_cache() -> None:
     state = torch.empty((0, 8), dtype=torch.float32, device="npu")
     indices = torch.empty((0,), dtype=torch.int32, device="npu")

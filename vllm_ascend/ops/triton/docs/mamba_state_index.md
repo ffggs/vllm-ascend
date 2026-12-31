@@ -15,7 +15,9 @@
   `[ceil(R / STATE_IO_BLOCK_SIZE), B]`, with `STATE_IO_BLOCK_SIZE = 1024`.
   Each program copies one tile of one selected row. Address calculation uses
   the physical row stride, and a mask protects the final partial tile.
-  Gather also masks cache reads for requests without initial state.
+  Each gather tile branches once on its row's initial-state flag. A fresh
+  row writes zeros without loading the index or cache. A continuing row
+  uses only the tail mask so Ascend can vectorize the contiguous load.
 - **Supported modes**: Ascend NPU execution through the installed Triton
   backend. Hardware and graph support depend on that backend. The numerical
   test below runs directly on NPU; it does not independently certify graph
@@ -29,7 +31,7 @@ number of selected rows.
 
 | Parameter | Input/Output/Attribute | Description | Data type | Data format |
 | --- | --- | --- | --- | --- |
-| `state` | Gather input; scatter input/output | Cache with shape `[N, *inner_dims]` | Floating-point tensor; numerical cases cover FP32 state | ND, contiguous inner dimensions, optionally padded row stride |
+| `state` | Gather input; scatter input/output | Cache with shape `[N, *inner_dims]` | Floating-point tensor; numerical cases cover FP32 and BF16 state | ND, contiguous inner dimensions, optionally padded row stride |
 | `indices` | Input | Physical row IDs, shape `[B]` | INT32 or INT64 | 1D, strided input supported |
 | `has_initial_state` | Gather input | Whether each request reads its cached initial state, shape `[B]` | BOOL | 1D, strided input supported |
 | `output_dtype` | Gather attribute | Output dtype; defaults to `state.dtype` | `torch.dtype` or `None` | N/A |
@@ -77,11 +79,11 @@ number of selected rows.
 
 ## Test Cases
 
-The nightly test contains 18 cases: 16 combinations of dense/padded storage,
-INT32/INT64 indices, and four state shapes, plus two invalid-layout checks.
-The shapes include `1023`, `1024`, and `1025` elements per row, and the real
-GDN state shape `[8, 128, 128]`. This covers tile boundaries, a multi-tile
-tail, and a production-sized state row.
+The single-card suite covers dense and padded storage with INT32 and INT64
+indices. Row sizes of `1023`, `1024`, and `1025` exercise the tile boundaries.
+The `[8, 128, 128]` case checks multiple tiles. The `[32, 128, 128]` BF16
+case combines strided metadata, repeated IDs and a change of the initial-state
+flags between two calls. It also checks the full backing storage for writes.
 
 The PyTorch reference checks gathered rows, zero initialization, dtype
 conversion, selected scatter destinations, an unselected row, and padding.

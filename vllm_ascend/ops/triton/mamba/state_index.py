@@ -28,19 +28,16 @@ def _gather_ssm_states_kernel(
     offsets = block_idx * BLOCK_SIZE + tl.arange(0, BLOCK_SIZE)
     mask = offsets < row_size
 
-    has_initial_state = tl.load(has_initial_state_ptr + batch_idx * stride_has_initial_state).to(tl.int1)
-    state_idx = tl.load(
-        indices_ptr + batch_idx * stride_indices,
-        mask=has_initial_state,
-        other=0,
-    ).to(tl.int64)
-
-    values = tl.load(
-        state_ptr + state_idx * stride_state_batch + offsets,
-        mask=mask & has_initial_state,
-        other=0.0,
-    )
-    tl.store(output_ptr + batch_idx * row_size + offsets, values, mask=mask)
+    # The predicate is uniform across the tile. A combined per-element mask
+    # scalarizes the cache read on Ascend. Keep the copy and zero stores in
+    # separate branches so fresh requests never dereference a state index.
+    destination = output_ptr + batch_idx * row_size + offsets
+    if tl.load(has_initial_state_ptr + batch_idx * stride_has_initial_state).to(tl.int1):
+        state_idx = tl.load(indices_ptr + batch_idx * stride_indices).to(tl.int64)
+        values = tl.load(state_ptr + state_idx * stride_state_batch + offsets, mask=mask, other=0.0)
+        tl.store(destination, values, mask=mask)
+    else:
+        tl.store(destination, 0.0, mask=mask)
 
 
 @triton.jit
