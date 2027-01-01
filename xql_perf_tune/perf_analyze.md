@@ -131,6 +131,12 @@ The generic startup message about rebuilding metadata does not describe steady Q
 
 The same measurements in `tmp/profiling/trace3/metadata.txt` gave 0.998 and 1.139 ms for the 20 intervals, with maximum idle gaps of 3.5 and 3.75 µs. MegaMoe remains the largest decode cost. Next to it, the 300 native recurrent calls take 33.5–33.7 ms per rank for ten steps. A typical step already passes the 8 × 4 state index table, raw gates and 32-element parameters to a fused recurrent op after the causal convolution. The BF16 128-wide path fuses Q/K normalization, gate computation and beta sigmoid. Eliminating intermediate speculative states requires a compatible replay and commit mechanism across both PD workers. The existing `validate_qwen_gdn_recoverssm` requires PP1, whereas the producer is PP2. Changing the cache representation and the PP transfer protocol would need joint numerical and rollback coverage. No independent removal of work in this path is supported by the trace. Analysis ended 2027-01-01T06:14:32+08:00.
 
+### Follow-up on MTP state writes
+
+Reviewed again from approximately 2027-01-01T11:09:20+08:00 to 2027-01-01T11:13:23+08:00. The live compiled backbone calls the upstream Qwen4 forward for this configuration. Its final operation updates the active rows of the MTP hidden-state buffer. On both ranks the trace shows two full-buffer TensorMove operations around a 32 × 8,192 update. Each full move covers 67,108,864 BF16 elements. Together they take about 0.42 ms per verification step against a median 37.93 ms step in `trace1`. The same two shapes recur in `trace3` and `trace4`. See `tmp/profiling/mtp-buffer-review.txt` and the graph paths in `tmp/runtime_logs/target-final/graph.txt`.
+
+Eliminating the two moves could save at most roughly 1.1% of the measured steady 32-row cycle. For comparison, median stream gaps in E1 increased by 2.79%. Cycle cost and client gaps measure different intervals, so this upper bound cannot predict the exact E1 result. The Ascend backend disables general in-place restoration to prevent an unrelated CPU fallback. Changing the copy in the local auxiliary-state loop would miss the active path. A targeted compiler pass would need to prove alias safety and preserve the full buffer contract across all captured sizes. Given that cost, limited headroom and the observed decode variability, leave this path unchanged.
+
 ## PT-20270101-03 HyperConnection dispatch in the decode graph
 
 Started 2027-01-01T02:36:09+08:00. Closed 2027-01-01T07:52:09+08:00. Not retained.
